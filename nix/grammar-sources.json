@@ -67,9 +67,9 @@
   },
   "beancount": {
     "git": "https://github.com/polarmutex/tree-sitter-beancount",
-    "rev": "c8a9780610dbe8ade4888045b1f2caa7a0a9d8aa",
-    "url": "https://github.com/polarmutex/tree-sitter-beancount/archive/c8a9780610dbe8ade4888045b1f2caa7a0a9d8aa.tar.gz",
-    "hash": "sha256-LKb+HIIdELD0prXDmeogXDWWEB2Hcr66yOE579oI71c="
+    "rev": "97e38a1f9a20ec3d34ea9381bb45f2ba988c0de0",
+    "url": "https://github.com/polarmutex/tree-sitter-beancount/archive/97e38a1f9a20ec3d34ea9381bb45f2ba988c0de0.tar.gz",
+    "hash": "sha256-QkL9SbPaMa8kJsZFWDsxZ52m7xmYn6tdNHJeSnk1Jsg="
   },
   "bibtex": {
     "git": "https://github.com/latex-lsp/tree-sitter-bibtex",
@@ -85,9 +85,9 @@
   },
   "bitbake": {
     "git": "https://github.com/tree-sitter-grammars/tree-sitter-bitbake",
-    "rev": "a5d04fdb5a69a02b8fa8eb5525a60dfb5309b73b",
-    "url": "https://github.com/tree-sitter-grammars/tree-sitter-bitbake/archive/a5d04fdb5a69a02b8fa8eb5525a60dfb5309b73b.tar.gz",
-    "hash": "sha256-64wYQyCBPGDA8tNCFJIc7UX53/YPuXklsus6mgrlZso="
+    "rev": "9e1af186266318c15899a35cb4f44feb3e1215dc",
+    "url": "https://github.com/tree-sitter-grammars/tree-sitter-bitbake/archive/9e1af186266318c15899a35cb4f44feb3e1215dc.tar.gz",
+    "hash": "sha256-Wg6OHSoIUVIzowUOmiDO372lljt2t7bw7zS6C70W8ww="
   },
   "blade": {
     "git": "https://github.com/EmranMR/tree-sitter-blade",
@@ -109,21 +109,21 @@
   },
   "c-sharp": {
     "git": "https://github.com/tree-sitter/tree-sitter-c-sharp",
-    "rev": "8c0abe0b84a3681d3e6852ce2e2a1eecb4f731c5",
-    "url": "https://github.com/tree-sitter/tree-sitter-c-sharp/archive/8c0abe0b84a3681d3e6852ce2e2a1eecb4f731c5.tar.gz",
-    "hash": "sha256-7LwDmmpFG/FNUxy+8AKPxiJNr/7aMlx5Fz4iPgCAXnE="
+    "rev": "e3971fcb53bf5573a7e0d4ff6db46d2a77a4bf71",
+    "url": "https://github.com/tree-sitter/tree-sitter-c-sharp/archive/e3971fcb53bf5573a7e0d4ff6db46d2a77a4bf71.tar.gz",
+    "hash": "sha256-gUJPZYwi6hBQ2NM0EmseqidvlKjegTyM5FfjGOmEzn0="
   },
   "c3": {
     "git": "https://github.com/c3lang/tree-sitter-c3",
-    "rev": "3d673a303116418866490ca2cb74551bd13f53d6",
-    "url": "https://github.com/c3lang/tree-sitter-c3/archive/3d673a303116418866490ca2cb74551bd13f53d6.tar.gz",
-    "hash": "sha256-TgHr4lN6tcG5jEX08vibw7m1i8j+VKv1O6z0C5HBo9k="
+    "rev": "a279a2fe3c3ed07b40ded315cf72de8a76236dae",
+    "url": "https://github.com/c3lang/tree-sitter-c3/archive/a279a2fe3c3ed07b40ded315cf72de8a76236dae.tar.gz",
+    "hash": "sha256-4wVpT5iAWwlk4owJU87TrTcICTZWohpLb6I3IKQ2FLQ="
   },
   "caddyfile": {
     "git": "https://github.com/caddyserver/tree-sitter-caddyfile",
-    "rev": "86e8f31101b5a2795b966d4c2e85bbe3c977f519",
-    "url": "https://github.com/caddyserver/tree-sitter-caddyfile/archive/86e8f31101b5a2795b966d4c2e85bbe3c977f519.tar.gz",
-    "hash": "sha256-+6s4l9J2K+EH+JLWGsHCmlux65GtCCxeVTkowXIaFDU="
+    "rev": "716ee2b59167c80fe5fe331e662e4ddb91b9f5f4",
+    "url": "https://github.com/caddyserver/tree-sitter-caddyfile/archive/716ee2b59167c80fe5fe331e662e4ddb91b9f5f4.tar.gz",
+    "hash": "sha256-tmDFOxcqN2HU36RHEWnx2Ez9v54QYVwbxj4cKD7Pyak="
   },
   "cairo": {
     "git": "https://github.com/starkware-libs/tree-sitter-cairo",
@@ -151,9 +151,9 @@
   },
   "circom": {
     "git": "https://github.com/Decurity/tree-sitter-circom",
-    "rev": "75f447fd955ec59082103f7e12fa46953d3f9484",
-    "url": "https://github.com/Decurity/tree-sitter-circom/archive/75f447fd955ec59082103f7e12fa46953d3f9484.tar.gz",
-    "hash": "sha256-BEQxTY9jWoe3uzmkvD9OqRjUNUJad0ItxxnKRLNbwBQ="
+    "rev": "2b08e767722ba5474f5ae1d10158f78956602e2a",
+    "url": "https://github.com/Decurity/tree-sitter-circom/archive/2b08e767722ba5474f5ae1d10158f78956602e2a.tar.gz",
+    "hash": "sha256-nkrKtUW3IwvNVUD39COLyjG0C247Lej/6+rHjBzqsXU="
   },
   "clarity": {
     "git": "https://github.com/xlittlerag/tree-sitter-clarity",
@@ -163,9 +163,9 @@
   },
   "clojure": {
     "git": "https://github.com/sogaiu/tree-sitter-clojure",
-    "rev": "e43eff80d17cf34852dcd92ca5e6986d23a7040f",
-    "url": "https://github.com/sogaiu/tree-sitter-clojure/archive/e43eff80d17cf34852dcd92ca5e6986d23a7040f.tar.gz",
-    "hash": "sha256-Ya2VEHNZCOamWIs6iaWvVlnYk5LitIZjl3tfoC6mRSI="
+    "rev": "56a4c9de7940d18bad086cce0815544e0ac2b7f6",
+    "url": "https://github.com/sogaiu/tree-sitter-clojure/archive/56a4c9de7940d18bad086cce0815544e0ac2b7f6.tar.gz",
+    "hash": "sha256-8iqRB3u7bbzpa1YE6KQJxMuvw7OrBjqKF61Xx0AVB5Y="
   },
   "cmake": {
     "git": "https://github.com/uyha/tree-sitter-cmake",
@@ -229,9 +229,9 @@
   },
   "cylc": {
     "git": "https://github.com/seanwallawalla/ElliotFontaine_Tree-Sitter-Cylc",
-    "rev": "6d1d81137112299324b526477ce1db989ab58fb8",
-    "url": "https://github.com/seanwallawalla/ElliotFontaine_Tree-Sitter-Cylc/archive/6d1d81137112299324b526477ce1db989ab58fb8.tar.gz",
-    "hash": "sha256-wLkRrMKFEXUq0B/Lvy+HwH7I8py1pQ9cwya7HsmaYtU="
+    "rev": "5517ecade85b1de85ed8e0cb742b81decc64183a",
+    "url": "https://github.com/seanwallawalla/ElliotFontaine_Tree-Sitter-Cylc/archive/5517ecade85b1de85ed8e0cb742b81decc64183a.tar.gz",
+    "hash": "sha256-KizTJrStTd3wRap3CS8SfCxd4fDvsVd1rEyspsYe02c="
   },
   "cython": {
     "git": "https://github.com/b0o/tree-sitter-cython",
@@ -244,6 +244,12 @@
     "rev": "64f27931b4e6fdd75af1102c79bacbca68a8dacc",
     "url": "https://github.com/gdamore/tree-sitter-d/archive/64f27931b4e6fdd75af1102c79bacbca68a8dacc.tar.gz",
     "hash": "sha256-k5rd3o5jqctS0ko4pvYtX+GlpwrPVuu6NKzMjZ+S1sw="
+  },
+  "d2": {
+    "git": "https://github.com/ravsii/tree-sitter-d2",
+    "rev": "7bba28221d8c466d28b725124494bf89219326fd",
+    "url": "https://github.com/ravsii/tree-sitter-d2/archive/7bba28221d8c466d28b725124494bf89219326fd.tar.gz",
+    "hash": "sha256-iRLNRiDc7G5g0SV1LQdxOdN5ePbulGWPX3C5NqxVVoE="
   },
   "dart": {
     "git": "https://github.com/UserNobody14/tree-sitter-dart",
@@ -307,9 +313,9 @@
   },
   "drools": {
     "git": "https://github.com/iByteABit256/tree-sitter-drools",
-    "rev": "f1404d2a3974dfcfd4193246e763edeeb4b399c1",
-    "url": "https://github.com/iByteABit256/tree-sitter-drools/archive/f1404d2a3974dfcfd4193246e763edeeb4b399c1.tar.gz",
-    "hash": "sha256-fQPu2sf08N755dboaiAHbkuL8F60ag1Ul73Rr08JAGU="
+    "rev": "6571480daaaffc9cb9daada501bbef5b7dd1613d",
+    "url": "https://github.com/iByteABit256/tree-sitter-drools/archive/6571480daaaffc9cb9daada501bbef5b7dd1613d.tar.gz",
+    "hash": "sha256-rgpivtBlCzmgI1iTLL5X0aH+RRWDVLTADB2gyzUvNYg="
   },
   "dtd": {
     "git": "https://github.com/KMikeeU/tree-sitter-dtd",
@@ -361,9 +367,9 @@
   },
   "elixir": {
     "git": "https://github.com/elixir-lang/tree-sitter-elixir",
-    "rev": "cb32ccbe17c67037b09e31bf9beb22cdae6ed8e9",
-    "url": "https://github.com/elixir-lang/tree-sitter-elixir/archive/cb32ccbe17c67037b09e31bf9beb22cdae6ed8e9.tar.gz",
-    "hash": "sha256-AUXgNmDk2CO4aml4zs7pqRfB39s1DQhMeVEOdqPhQfw="
+    "rev": "549a016863d32733e3ec0e6d47a05d8f8076d2d6",
+    "url": "https://github.com/elixir-lang/tree-sitter-elixir/archive/549a016863d32733e3ec0e6d47a05d8f8076d2d6.tar.gz",
+    "hash": "sha256-zYo3a3kXj3C2U+KLctMqXt8+dO3c0uhzB1Fk7Wqtxvk="
   },
   "elm": {
     "git": "https://github.com/elm-tooling/tree-sitter-elm",
@@ -403,9 +409,9 @@
   },
   "fennel": {
     "git": "https://github.com/alexmozaidze/tree-sitter-fennel",
-    "rev": "8c0d338cdb95285eb5d59a70b513ddaae374786c",
-    "url": "https://github.com/alexmozaidze/tree-sitter-fennel/archive/8c0d338cdb95285eb5d59a70b513ddaae374786c.tar.gz",
-    "hash": "sha256-eqA6LRSxceffeOvIOCyTrml2NJ6SKHN8xREtX9Mzd4M="
+    "rev": "7221fb4f80dd74669e009c2094d6e03ab8c69836",
+    "url": "https://github.com/alexmozaidze/tree-sitter-fennel/archive/7221fb4f80dd74669e009c2094d6e03ab8c69836.tar.gz",
+    "hash": "sha256-N5X3CCnoy69RDiqz1kyRF5ZCUb1TIt0i9OVv3S5D0Cg="
   },
   "fga": {
     "git": "https://github.com/matoous/tree-sitter-fga",
@@ -439,9 +445,9 @@
   },
   "fortran": {
     "git": "https://github.com/stadelmanma/tree-sitter-fortran",
-    "rev": "72f8759dea28ff6671e0868a9ed5ad4a18413917",
-    "url": "https://github.com/stadelmanma/tree-sitter-fortran/archive/72f8759dea28ff6671e0868a9ed5ad4a18413917.tar.gz",
-    "hash": "sha256-jyw7s08DKGBFrdpc9jv2Vv3Yb1Cj5h93louKlcbIdfs="
+    "rev": "d05165a6f0bd044ba1f89865927a752dd5168e66",
+    "url": "https://github.com/stadelmanma/tree-sitter-fortran/archive/d05165a6f0bd044ba1f89865927a752dd5168e66.tar.gz",
+    "hash": "sha256-MFXdylXrZkoPwzz5AxCtcgnPn+N8C+yrLD27LbB6zDc="
   },
   "freebasic": {
     "git": "https://github.com/Ra77a3l3-jar/tree-sitter-freebasic",
@@ -451,9 +457,9 @@
   },
   "fsharp": {
     "git": "https://github.com/ionide/tree-sitter-fsharp",
-    "rev": "aefd0c8741bdf3aeb827a228aa4a996a6536697e",
-    "url": "https://github.com/ionide/tree-sitter-fsharp/archive/aefd0c8741bdf3aeb827a228aa4a996a6536697e.tar.gz",
-    "hash": "sha256-XECxJunEZBrId10s2dOQUD/T7BMHUxQSFDlp8mOw8K0="
+    "rev": "2e040feeae1044d9b763b592d83f829de5b4ec82",
+    "url": "https://github.com/ionide/tree-sitter-fsharp/archive/2e040feeae1044d9b763b592d83f829de5b4ec82.tar.gz",
+    "hash": "sha256-ODTJTsiUsyXD7wuafsgmIjJdhHRHvSUWBLNt97q9A1A="
   },
   "gas": {
     "git": "https://github.com/sirius94/tree-sitter-gas",
@@ -580,6 +586,12 @@
     "rev": "2e886870578eeba1927a2dc4bd2e2b3f598c5f9a",
     "url": "https://github.com/camdencheek/tree-sitter-go-mod/archive/2e886870578eeba1927a2dc4bd2e2b3f598c5f9a.tar.gz",
     "hash": "sha256-3ggAKPKcgLXKFri1GZoa5eGbBAcBYKdLepv8z3GjwiQ="
+  },
+  "goose": {
+    "git": "https://github.com/aardappel/goose",
+    "rev": "fe4f36ad603e32bd93ce007b1a392bc835495f2d",
+    "url": "https://github.com/aardappel/goose/archive/fe4f36ad603e32bd93ce007b1a392bc835495f2d.tar.gz",
+    "hash": "sha256-+uAwjf4HaS3IBsjKY0LB78f3fmK9hjDRALPDnXbYkwM="
   },
   "gotmpl": {
     "git": "https://github.com/ngalaiko/tree-sitter-go-template",
@@ -727,9 +739,9 @@
   },
   "inko": {
     "git": "https://github.com/inko-lang/tree-sitter-inko",
-    "rev": "a2bef1fc87e64adbf65f353b86e10275e693b5fe",
-    "url": "https://github.com/inko-lang/tree-sitter-inko/archive/a2bef1fc87e64adbf65f353b86e10275e693b5fe.tar.gz",
-    "hash": "sha256-nA0iKdK0mTywFQqR9oPpqbrGU3CYlviuatSQSNwRO9U="
+    "rev": "c982d0da981e4fe134cd7fd57e346099440a7942",
+    "url": "https://github.com/inko-lang/tree-sitter-inko/archive/c982d0da981e4fe134cd7fd57e346099440a7942.tar.gz",
+    "hash": "sha256-d9VVC5lSyERhNeXjuktWpFSMS8P943z2MeXsnl4iwV4="
   },
   "janet-simple": {
     "git": "https://github.com/sogaiu/tree-sitter-janet-simple",
@@ -811,9 +823,9 @@
   },
   "just": {
     "git": "https://codeberg.org/poliorcetics/tree-sitter-just",
-    "rev": "d24f1a93cad7994850e701b6a035124b99db8eec",
-    "url": "https://codeberg.org/poliorcetics/tree-sitter-just/archive/d24f1a93cad7994850e701b6a035124b99db8eec.tar.gz",
-    "hash": "sha256-32NhTyZ4d9J1u/BWl87q4kRpWN55B/zI9XVZpXAUFI8="
+    "rev": "94d992e7ef78653eb0515dae64eef5a265872a1f",
+    "url": "https://codeberg.org/poliorcetics/tree-sitter-just/archive/94d992e7ef78653eb0515dae64eef5a265872a1f.tar.gz",
+    "hash": "sha256-oxR7jthsMuwr+7hTRgia6XZRD/SnvoqLzMG/vr7b02c="
   },
   "kcl": {
     "git": "https://github.com/KittyCAD/tree-sitter-kcl",
@@ -877,9 +889,9 @@
   },
   "lean": {
     "git": "https://github.com/Julian/tree-sitter-lean",
-    "rev": "0d28e5d6e8c4755f5df7ef9bde3b6ec6f59fae94",
-    "url": "https://github.com/Julian/tree-sitter-lean/archive/0d28e5d6e8c4755f5df7ef9bde3b6ec6f59fae94.tar.gz",
-    "hash": "sha256-O2yirpBeWR89/7T6Vvk+X8cLHs49HsZdSQ7vlnM7AvI="
+    "rev": "eb87b4b1387e7962652075f5d1506119a8dfdea4",
+    "url": "https://github.com/Julian/tree-sitter-lean/archive/eb87b4b1387e7962652075f5d1506119a8dfdea4.tar.gz",
+    "hash": "sha256-MSFOJnMBSpgtjBIn+mT+QTJPXyN41dYZioSzjAHL6WY="
   },
   "ledger": {
     "git": "https://github.com/cbarrete/tree-sitter-ledger",
@@ -973,9 +985,9 @@
   },
   "matlab": {
     "git": "https://github.com/acristoffers/tree-sitter-matlab",
-    "rev": "f03d0347acd8bb05d4edd8c845ac1718729e1fad",
-    "url": "https://github.com/acristoffers/tree-sitter-matlab/archive/f03d0347acd8bb05d4edd8c845ac1718729e1fad.tar.gz",
-    "hash": "sha256-y0bp+3R/4nj9xxHEHBKvhX0NQ6NEyr0ou+Mj2TqopEA="
+    "rev": "1bdb8cf5e73620892a199f659ceb9c06d02e4b2f",
+    "url": "https://github.com/acristoffers/tree-sitter-matlab/archive/1bdb8cf5e73620892a199f659ceb9c06d02e4b2f.tar.gz",
+    "hash": "sha256-BJUgN7vMBmAwcQ9q2ezArNJYemxeDZpuUAPnILW5h8E="
   },
   "mermaid": {
     "git": "https://github.com/monaqa/tree-sitter-mermaid",
@@ -985,9 +997,9 @@
   },
   "meson": {
     "git": "https://github.com/tree-sitter-grammars/tree-sitter-meson",
-    "rev": "aa8d472034956f94f51f2ef2cbfec4cc07efbfde",
-    "url": "https://github.com/tree-sitter-grammars/tree-sitter-meson/archive/aa8d472034956f94f51f2ef2cbfec4cc07efbfde.tar.gz",
-    "hash": "sha256-oDJKW4W3QTnnMDFFjIbJ5l/YxHATw77tl4NhFoTQiR8="
+    "rev": "3c4304db4aca0498c5c6e238b5e1c0050bd986da",
+    "url": "https://github.com/tree-sitter-grammars/tree-sitter-meson/archive/3c4304db4aca0498c5c6e238b5e1c0050bd986da.tar.gz",
+    "hash": "sha256-RltZZ695WKXHtG/UAk8x5GSpi4RnVBsfL67dZv5JrNM="
   },
   "metamath": {
     "git": "https://git.sr.ht/~m4dh0rs3/tree-sitter-metamath",
@@ -997,15 +1009,15 @@
   },
   "mojo": {
     "git": "https://github.com/lsh/tree-sitter-mojo",
-    "rev": "e5905c480b9ebbeb4195032805781a5e535547f7",
-    "url": "https://github.com/lsh/tree-sitter-mojo/archive/e5905c480b9ebbeb4195032805781a5e535547f7.tar.gz",
-    "hash": "sha256-ZNRJS77YfD4Z3oilj6KWtIK0vMXb5wYhHbsAFQ1tC54="
+    "rev": "25d997674f83f082a0e39e67396e8a72a5388115",
+    "url": "https://github.com/lsh/tree-sitter-mojo/archive/25d997674f83f082a0e39e67396e8a72a5388115.tar.gz",
+    "hash": "sha256-nEEUnGMsZCqx8Ka3NMGf1IR4PXaUtaW2pwSpl2RxYIo="
   },
   "moonbit": {
     "git": "https://github.com/moonbitlang/tree-sitter-moonbit",
-    "rev": "5435c307c6cf2ef0d508a99047b06f35a4308444",
-    "url": "https://github.com/moonbitlang/tree-sitter-moonbit/archive/5435c307c6cf2ef0d508a99047b06f35a4308444.tar.gz",
-    "hash": "sha256-KwsYihe8uCsqn+Hn+IsE9sN2P+rSHnPw9DtRi33ZHmQ="
+    "rev": "dd8c9ebab659cf5cd039342704e42aca88b2b34a",
+    "url": "https://github.com/moonbitlang/tree-sitter-moonbit/archive/dd8c9ebab659cf5cd039342704e42aca88b2b34a.tar.gz",
+    "hash": "sha256-UCmCjl5htH+ucSCcKPRCK3/ilZVtGFl2Hu8vSdRZWvE="
   },
   "move": {
     "git": "https://github.com/tzakian/tree-sitter-move",
@@ -1051,21 +1063,21 @@
   },
   "nu": {
     "git": "https://github.com/nushell/tree-sitter-nu",
-    "rev": "4f577aaa735154f934594b598a69ed7b1b707cf6",
-    "url": "https://github.com/nushell/tree-sitter-nu/archive/4f577aaa735154f934594b598a69ed7b1b707cf6.tar.gz",
-    "hash": "sha256-97G1vtuO7P8LnOtwhjxNPOL9N2bi7Nw/AtrwqigXXwA="
+    "rev": "5a5f9c25f9c356f703a637bb3658248a29713684",
+    "url": "https://github.com/nushell/tree-sitter-nu/archive/5a5f9c25f9c356f703a637bb3658248a29713684.tar.gz",
+    "hash": "sha256-yDn0jZxMrFQ85qm/vWMtdYTLx6gTudNCk5HBNiRAa5I="
   },
   "ocaml": {
     "git": "https://github.com/tree-sitter/tree-sitter-ocaml",
-    "rev": "3b2e14e0697d405c9aa0beddfa09b71f45abc504",
-    "url": "https://github.com/tree-sitter/tree-sitter-ocaml/archive/3b2e14e0697d405c9aa0beddfa09b71f45abc504.tar.gz",
-    "hash": "sha256-56JsxMJJXYD4ZCb7evuVc6jMajxb6ibFYhcGgsfDI14="
+    "rev": "a1c562e73ab787dcc69fdc2e5510c53bbce5364f",
+    "url": "https://github.com/tree-sitter/tree-sitter-ocaml/archive/a1c562e73ab787dcc69fdc2e5510c53bbce5364f.tar.gz",
+    "hash": "sha256-dIcIywHuhcBYhfr56bqEHTfC41D/zhSoV2+ajjhrZFE="
   },
   "ocaml-interface": {
     "git": "https://github.com/tree-sitter/tree-sitter-ocaml",
-    "rev": "3b2e14e0697d405c9aa0beddfa09b71f45abc504",
-    "url": "https://github.com/tree-sitter/tree-sitter-ocaml/archive/3b2e14e0697d405c9aa0beddfa09b71f45abc504.tar.gz",
-    "hash": "sha256-56JsxMJJXYD4ZCb7evuVc6jMajxb6ibFYhcGgsfDI14="
+    "rev": "a1c562e73ab787dcc69fdc2e5510c53bbce5364f",
+    "url": "https://github.com/tree-sitter/tree-sitter-ocaml/archive/a1c562e73ab787dcc69fdc2e5510c53bbce5364f.tar.gz",
+    "hash": "sha256-dIcIywHuhcBYhfr56bqEHTfC41D/zhSoV2+ajjhrZFE="
   },
   "odin": {
     "git": "https://github.com/tree-sitter-grammars/tree-sitter-odin",
@@ -1105,9 +1117,9 @@
   },
   "pascal": {
     "git": "https://github.com/Isopod/tree-sitter-pascal",
-    "rev": "042119eca2e18a60e56317fb06ee3ba5c32cb447",
-    "url": "https://github.com/Isopod/tree-sitter-pascal/archive/042119eca2e18a60e56317fb06ee3ba5c32cb447.tar.gz",
-    "hash": "sha256-WjRSlwTp4ImTDSeNhnnINx8+4oh5sguN2gtdQLn1OCA="
+    "rev": "3a274dce7346b7d5e3238ff7450e0a45c0701d78",
+    "url": "https://github.com/Isopod/tree-sitter-pascal/archive/3a274dce7346b7d5e3238ff7450e0a45c0701d78.tar.gz",
+    "hash": "sha256-xf/r55gthASEPxXngQZ3upZk8CkTqdsGCagfdJmrx6Y="
   },
   "passwd": {
     "git": "https://github.com/ath3/tree-sitter-passwd",
@@ -1141,15 +1153,15 @@
   },
   "php": {
     "git": "https://github.com/tree-sitter/tree-sitter-php",
-    "rev": "58d5643086ae60e93a3746cca648363ee97c8761",
-    "url": "https://github.com/tree-sitter/tree-sitter-php/archive/58d5643086ae60e93a3746cca648363ee97c8761.tar.gz",
-    "hash": "sha256-E5cBsYVpG2+C2B72OH3lz+I7eDOnX6HuypuAQWqlgDk="
+    "rev": "c1e13490bd656b8869cd47e6f74997ed46750a08",
+    "url": "https://github.com/tree-sitter/tree-sitter-php/archive/c1e13490bd656b8869cd47e6f74997ed46750a08.tar.gz",
+    "hash": "sha256-hqwgMIunddl3SUuVRqdPmRoYIfEJRmQ+/IIHArsjE9M="
   },
   "php-only": {
     "git": "https://github.com/tree-sitter/tree-sitter-php",
-    "rev": "58d5643086ae60e93a3746cca648363ee97c8761",
-    "url": "https://github.com/tree-sitter/tree-sitter-php/archive/58d5643086ae60e93a3746cca648363ee97c8761.tar.gz",
-    "hash": "sha256-E5cBsYVpG2+C2B72OH3lz+I7eDOnX6HuypuAQWqlgDk="
+    "rev": "c1e13490bd656b8869cd47e6f74997ed46750a08",
+    "url": "https://github.com/tree-sitter/tree-sitter-php/archive/c1e13490bd656b8869cd47e6f74997ed46750a08.tar.gz",
+    "hash": "sha256-hqwgMIunddl3SUuVRqdPmRoYIfEJRmQ+/IIHArsjE9M="
   },
   "picat": {
     "git": "https://github.com/dlr-ft/tree-sitter-picat",
@@ -1159,9 +1171,9 @@
   },
   "pkl": {
     "git": "https://github.com/apple/tree-sitter-pkl",
-    "rev": "c837eff683d62f3cb5e6309b44c257640f202d4b",
-    "url": "https://github.com/apple/tree-sitter-pkl/archive/c837eff683d62f3cb5e6309b44c257640f202d4b.tar.gz",
-    "hash": "sha256-5fECihJZ2oRL5FFGyIqeVBVS/rt/ipa75mOHz1Oq3R4="
+    "rev": "438dc0ddd3785ffa4d173a91fa956e193957d022",
+    "url": "https://github.com/apple/tree-sitter-pkl/archive/438dc0ddd3785ffa4d173a91fa956e193957d022.tar.gz",
+    "hash": "sha256-/4/4vPYllXgq/Rgxk0oUVHh0Pg9mVYL7DlFocpAfK28="
   },
   "po": {
     "git": "https://github.com/erasin/tree-sitter-po",
@@ -1195,9 +1207,9 @@
   },
   "prolog": {
     "git": "https://codeberg.org/foxy/tree-sitter-prolog",
-    "rev": "c9362273bdec6d3c247ba8628d5a4168ea575051",
-    "url": "https://codeberg.org/foxy/tree-sitter-prolog/archive/c9362273bdec6d3c247ba8628d5a4168ea575051.tar.gz",
-    "hash": "sha256-DgUhKBdpud1QmArKlyKgZSGY1w8BSIOmEpsSVJ4yOD8="
+    "rev": "ce724f23f294f6790d80c3ff513fb07de7ed6ab9",
+    "url": "https://codeberg.org/foxy/tree-sitter-prolog/archive/ce724f23f294f6790d80c3ff513fb07de7ed6ab9.tar.gz",
+    "hash": "sha256-LCRRHrpneKeto41TPpxfSeDfIxe8Kz9kPTZfCcKXXDk="
   },
   "properties": {
     "git": "https://github.com/tree-sitter-grammars/tree-sitter-properties",
@@ -1303,9 +1315,9 @@
   },
   "rescript": {
     "git": "https://github.com/rescript-lang/tree-sitter-rescript",
-    "rev": "90643a6302057b969c51e1bf235b8ecf1da49232",
-    "url": "https://github.com/rescript-lang/tree-sitter-rescript/archive/90643a6302057b969c51e1bf235b8ecf1da49232.tar.gz",
-    "hash": "sha256-rx12rWkqAXPfLGwEP6O4iMpv/6qREQ5a9SPdGqy0+nE="
+    "rev": "d93f5cb4187bc233e8d76d2b19f4a2fe3084bce7",
+    "url": "https://github.com/rescript-lang/tree-sitter-rescript/archive/d93f5cb4187bc233e8d76d2b19f4a2fe3084bce7.tar.gz",
+    "hash": "sha256-fH1kiWqjDzlNA1NNc2bGU6mBaVHTTc+429rmoyyiXWw="
   },
   "ripple": {
     "git": "https://github.com/Ripple-TS/ripple",
@@ -1333,9 +1345,9 @@
   },
   "rpmspec": {
     "git": "https://gitlab.com/cryptomilk/tree-sitter-rpmspec",
-    "rev": "7d1557162655f677729dca90cc180aca657053ec",
-    "url": "https://gitlab.com/api/v4/projects/cryptomilk%2Ftree-sitter-rpmspec/repository/archive.tar.gz?sha=7d1557162655f677729dca90cc180aca657053ec",
-    "hash": "sha256-m6iX6Kwe0araL1W8/m2EbOIMaNjmFMKsxJyBAzXh4DE="
+    "rev": "ea82a3995d079055fa08133319a1f22aa68c5b4d",
+    "url": "https://gitlab.com/api/v4/projects/cryptomilk%2Ftree-sitter-rpmspec/repository/archive.tar.gz?sha=ea82a3995d079055fa08133319a1f22aa68c5b4d",
+    "hash": "sha256-cjcV6A460sVrJg+OAHZn7/Y8iapAdfZSBvrA0ciCEZw="
   },
   "rshtml": {
     "git": "https://github.com/rshtml/tree-sitter-rshtml",
@@ -1369,9 +1381,9 @@
   },
   "scala": {
     "git": "https://github.com/tree-sitter/tree-sitter-scala",
-    "rev": "8c0b6d44bfd66bf7bc9a1fc15084ef17cef2f97e",
-    "url": "https://github.com/tree-sitter/tree-sitter-scala/archive/8c0b6d44bfd66bf7bc9a1fc15084ef17cef2f97e.tar.gz",
-    "hash": "sha256-4J2Y9VCqfN2aueHgMK7ZBIqHhgAf3ceNEmUH5DLi/5I="
+    "rev": "5bcbc364dd22214a2b7266da7fb9f8150846845a",
+    "url": "https://github.com/tree-sitter/tree-sitter-scala/archive/5bcbc364dd22214a2b7266da7fb9f8150846845a.tar.gz",
+    "hash": "sha256-PHMPM8kpKPDAqfAxEjoxGqGxATHEarEXDadGt/rFI+A="
   },
   "scfg": {
     "git": "https://github.com/rockorager/tree-sitter-scfg",
@@ -1411,9 +1423,9 @@
   },
   "slint": {
     "git": "https://github.com/slint-ui/tree-sitter-slint",
-    "rev": "b494447aeb10e540b9f0fbde08748c052859e42d",
-    "url": "https://github.com/slint-ui/tree-sitter-slint/archive/b494447aeb10e540b9f0fbde08748c052859e42d.tar.gz",
-    "hash": "sha256-pZP2lSp14gaDnib5GPkB7HqJypnXe9lxMRkxgTLfOos="
+    "rev": "b22bb31bd1cf1dfc47e7432197a9474b62d05b14",
+    "url": "https://github.com/slint-ui/tree-sitter-slint/archive/b22bb31bd1cf1dfc47e7432197a9474b62d05b14.tar.gz",
+    "hash": "sha256-jyIE8ca9OTM2i2y32Y0NpaijcoRpf7XMkPIPgW6KBQY="
   },
   "slisp": {
     "git": "https://git.sr.ht/~xguerin/tree-sitter-slisp",
@@ -1477,9 +1489,9 @@
   },
   "ssh_client_config": {
     "git": "https://github.com/metio/tree-sitter-ssh-client-config",
-    "rev": "a641b03515a4bc48938fbf9efe55212de94bef95",
-    "url": "https://github.com/metio/tree-sitter-ssh-client-config/archive/a641b03515a4bc48938fbf9efe55212de94bef95.tar.gz",
-    "hash": "sha256-jDI7WzN0+tMlDQzq59rCXIJDhbVLHiGYX4ZJoLL4Mjw="
+    "rev": "f2c06649c350e6abfd0d9fcc40d71acf04601887",
+    "url": "https://github.com/metio/tree-sitter-ssh-client-config/archive/f2c06649c350e6abfd0d9fcc40d71acf04601887.tar.gz",
+    "hash": "sha256-x5GKY0siCu5JFHbiVZl4exwWupsaIFwsnWt4BTBy0SI="
   },
   "strace": {
     "git": "https://github.com/sigmaSd/tree-sitter-strace",
@@ -1492,6 +1504,12 @@
     "rev": "bba07bd4d41835e3e5f456a9603ce601b1be1937",
     "url": "https://github.com/manueldiagostino/tree-sitter-strictdoc/archive/bba07bd4d41835e3e5f456a9603ce601b1be1937.tar.gz",
     "hash": "sha256-/zxUYli8gYDAekMuK7ScldaKo25rotwJSoxowaqb3qA="
+  },
+  "structurizr": {
+    "git": "https://github.com/sinon/tree-sitter-structurizr",
+    "rev": "301152e1207534e792c0cd0aaea3436e2e26984c",
+    "url": "https://github.com/sinon/tree-sitter-structurizr/archive/301152e1207534e792c0cd0aaea3436e2e26984c.tar.gz",
+    "hash": "sha256-um70KQxKn8pBK1+Tt1e3M5criQJV4reFdGFWFKYZ+qY="
   },
   "styx": {
     "git": "https://github.com/bearcove/styx",
@@ -1525,15 +1543,15 @@
   },
   "systemverilog": {
     "git": "https://github.com/gmlarumbe/tree-sitter-systemverilog",
-    "rev": "08c5e379b9b6022d4c433a9249e6d54dedd051ba",
-    "url": "https://github.com/gmlarumbe/tree-sitter-systemverilog/archive/08c5e379b9b6022d4c433a9249e6d54dedd051ba.tar.gz",
-    "hash": "sha256-rwTmnpyVvSNdQ3ZjYpfvbsTWRiQ8LyQC0ecf6m8k8aA="
+    "rev": "ad3921ba232ba50cf95935bf07554b63b39a1e39",
+    "url": "https://github.com/gmlarumbe/tree-sitter-systemverilog/archive/ad3921ba232ba50cf95935bf07554b63b39a1e39.tar.gz",
+    "hash": "sha256-3137v/V8frWCnj6UBKF3JbD18/5qIxMGYO35fbAnmOo="
   },
   "t32": {
     "git": "https://gitlab.com/xasc/tree-sitter-t32",
-    "rev": "11947ac01ba681fb6f62667cb1447354833f4a5b",
-    "url": "https://gitlab.com/api/v4/projects/xasc%2Ftree-sitter-t32/repository/archive.tar.gz?sha=11947ac01ba681fb6f62667cb1447354833f4a5b",
-    "hash": "sha256-KQFy57fv/Z3UV9jTPot/19e5uzO+bANodwXmPLh141k="
+    "rev": "d36444f35ca71cc2dbd4c7db6ef872281fafedd1",
+    "url": "https://gitlab.com/api/v4/projects/xasc%2Ftree-sitter-t32/repository/archive.tar.gz?sha=d36444f35ca71cc2dbd4c7db6ef872281fafedd1",
+    "hash": "sha256-UbpqHaFOJQIUVOcx4Ou9OHbtzho7p8IN4hXrqtnlufA="
   },
   "tablegen": {
     "git": "https://github.com/Flakebi/tree-sitter-tablegen",
@@ -1555,9 +1573,9 @@
   },
   "tcl": {
     "git": "https://github.com/tree-sitter-grammars/tree-sitter-tcl",
-    "rev": "850a72ab6436e06645b33b11cfa60cbdb04b1f01",
-    "url": "https://github.com/tree-sitter-grammars/tree-sitter-tcl/archive/850a72ab6436e06645b33b11cfa60cbdb04b1f01.tar.gz",
-    "hash": "sha256-TTu8fbX9M5ivcUr8PdSgtKugs3K/MBkrxM/wDVrPVPo="
+    "rev": "90e87ed495a04fd0bf18db4be12b7033cd7402f6",
+    "url": "https://github.com/tree-sitter-grammars/tree-sitter-tcl/archive/90e87ed495a04fd0bf18db4be12b7033cd7402f6.tar.gz",
+    "hash": "sha256-FYvQi9RoTheVgcjmMHHRGrK99Ud91V4WhbhKJ7qZN1M="
   },
   "teal": {
     "git": "https://github.com/euclidianAce/tree-sitter-teal",
@@ -1567,9 +1585,9 @@
   },
   "templ": {
     "git": "https://github.com/vrischmann/tree-sitter-templ",
-    "rev": "a9f01903f715432c289065fd608806f53523ec3e",
-    "url": "https://github.com/vrischmann/tree-sitter-templ/archive/a9f01903f715432c289065fd608806f53523ec3e.tar.gz",
-    "hash": "sha256-B93D4F5WT9OJFOsehCvb5buQPjgMggOVPzlcsqPXJiE="
+    "rev": "825362ec1c6974e5403bf1a9f8773a6ad1ecd492",
+    "url": "https://github.com/vrischmann/tree-sitter-templ/archive/825362ec1c6974e5403bf1a9f8773a6ad1ecd492.tar.gz",
+    "hash": "sha256-e1K91cWuRb0cXxg//clAkxJ4ulbIXGbiO/ZH4wfbSl4="
   },
   "tera": {
     "git": "https://github.com/uncenter/tree-sitter-tera",
@@ -1615,9 +1633,9 @@
   },
   "tql": {
     "git": "https://github.com/tenzir/tree-sitter-tql",
-    "rev": "90c5ce2bbda14ca044d1dd4453a7eec0f892af04",
-    "url": "https://github.com/tenzir/tree-sitter-tql/archive/90c5ce2bbda14ca044d1dd4453a7eec0f892af04.tar.gz",
-    "hash": "sha256-ZeFS16h2AuH1z9Nn186L9bGgKjq/br4PQziv0fsNUno="
+    "rev": "ee34f433e42dfe9222b26c9b75172fee18f8dfac",
+    "url": "https://github.com/tenzir/tree-sitter-tql/archive/ee34f433e42dfe9222b26c9b75172fee18f8dfac.tar.gz",
+    "hash": "sha256-JgNPWUxMgzg5wpC5iBXbJgXIasY3BtFjwir3Y0uSXKU="
   },
   "tsx": {
     "git": "https://github.com/tree-sitter/tree-sitter-typescript",
@@ -1639,9 +1657,9 @@
   },
   "typespec": {
     "git": "https://github.com/happenslol/tree-sitter-typespec",
-    "rev": "395bef1e1eb4dd18365401642beb534e8a244056",
-    "url": "https://github.com/happenslol/tree-sitter-typespec/archive/395bef1e1eb4dd18365401642beb534e8a244056.tar.gz",
-    "hash": "sha256-gUv//9ExZ/QQIFIME48VnDXsfnRFQFCL7BwyHsl70vc="
+    "rev": "6775617c3b7b2fe1bdcd39a14ba7de6c94bb4348",
+    "url": "https://github.com/happenslol/tree-sitter-typespec/archive/6775617c3b7b2fe1bdcd39a14ba7de6c94bb4348.tar.gz",
+    "hash": "sha256-vNDpE2Tpqj5KmqPnZIAm6uPIIQ7kRyW/0+xE607bafk="
   },
   "typst": {
     "git": "https://github.com/uben0/tree-sitter-typst",
@@ -1669,15 +1687,15 @@
   },
   "v": {
     "git": "https://github.com/vlang/v-analyzer",
-    "rev": "7801a67d0583371265c2b50258ee3641c14dfdaf",
-    "url": "https://github.com/vlang/v-analyzer/archive/7801a67d0583371265c2b50258ee3641c14dfdaf.tar.gz",
-    "hash": "sha256-5681r6E7rKt7hi67rdwlmKObx3yGBl+D/Gl5ROKlNnI="
+    "rev": "1edcc6f0a634c6943cbd9df748fb3c6d5b94c467",
+    "url": "https://github.com/vlang/v-analyzer/archive/1edcc6f0a634c6943cbd9df748fb3c6d5b94c467.tar.gz",
+    "hash": "sha256-QAA/e0VQqdE9dUswrLkX6iqC+YST2Mjt/KyFGNm+rtM="
   },
   "vala": {
     "git": "https://github.com/vala-lang/tree-sitter-vala",
-    "rev": "97e6db3c8c73b15a9541a458d8e797a07f588ef4",
-    "url": "https://github.com/vala-lang/tree-sitter-vala/archive/97e6db3c8c73b15a9541a458d8e797a07f588ef4.tar.gz",
-    "hash": "sha256-pTA3pii0zyQhtAJlgkvbCzgsgVQmCW0tB8tnGLpcCaA="
+    "rev": "dff1b1cf0c80ce625902b90359dbd50be6bfdbde",
+    "url": "https://github.com/vala-lang/tree-sitter-vala/archive/dff1b1cf0c80ce625902b90359dbd50be6bfdbde.tar.gz",
+    "hash": "sha256-nDuPuSy/siT6V5T0OCvQflD7Jxd+F8kslBX8HbwrN8Y="
   },
   "varlink": {
     "git": "https://github.com/bachorp/tree-sitter-varlink",
@@ -1699,9 +1717,9 @@
   },
   "vhdl": {
     "git": "https://github.com/jpt13653903/tree-sitter-vhdl",
-    "rev": "0d5d60b269c7f9861c2bada7cef58fe62e6e7879",
-    "url": "https://github.com/jpt13653903/tree-sitter-vhdl/archive/0d5d60b269c7f9861c2bada7cef58fe62e6e7879.tar.gz",
-    "hash": "sha256-aoHTIMD9uLX9A9cIWocufx81/vOK9la79wp5qj8FcRw="
+    "rev": "9227191efb27264fd10544936126a26cb21522da",
+    "url": "https://github.com/jpt13653903/tree-sitter-vhdl/archive/9227191efb27264fd10544936126a26cb21522da.tar.gz",
+    "hash": "sha256-5LRJsj9CYlp2pX8mpGJinzqRutVriFPEUL/uLmILoiw="
   },
   "vhs": {
     "git": "https://github.com/charmbracelet/tree-sitter-vhs",

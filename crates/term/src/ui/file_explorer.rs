@@ -17,26 +17,21 @@ use editor_core::unicode::segmentation::UnicodeSegmentation;
 use theme::{icons::ICONS, Theme};
 use tui::text::Span;
 use view::{
-    editor::FileOperation,
+    editor::{Action, FileOperation},
     quicklist::{QuicklistEntry, QuicklistPosition, QuicklistTarget},
     Editor,
 };
 
 use crate::{
     compositor::{self, Context},
-    keymap::component::PickerItemAction,
-    ui::{
-        self,
-        picker::{self, PickerCallbackResult},
-        prompt::Movement,
-        Prompt, PromptEvent,
-    },
+    keymap::component::{DirectoryAction, PickerItemAction},
+    ui::{self, picker::PickerCallbackResult, prompt::Movement, Prompt, PromptEvent},
 };
 
 mod tree;
 
-use tree::{matches, query};
-pub(super) use tree::{search_index, ExplorerTree};
+pub(super) use tree::ExplorerTree;
+use tree::{query, query_async};
 
 /// (path, is the path a directory?)
 pub(super) type ExplorerItem = (PathBuf, bool);
@@ -54,6 +49,8 @@ pub(super) fn picker(
     tree: bool,
 ) -> Result<FileExplorer, std::io::Error> {
     let tree_mode = tree;
+    let mut revision = editor.file_operation_revision();
+    let mut config = editor.config().file_explorer.clone();
     let tree = tree.then(ExplorerTree::default);
     let options = content(&root, tree.as_ref(), &editor.config().file_explorer, || {
         false
@@ -141,55 +138,10 @@ pub(super) fn picker(
             show_icons: editor.config().icons,
             tree,
         },
-        |_, _, _| picker::PickerCallbackResult::KeepOpen,
+        accept,
     )
-    .with_data_callback(move |cx, (path, is_dir): &(PathBuf, bool), data, action| {
-        if *is_dir {
-            let mut tree = data.tree.clone();
-            let new_root = if let Some(tree) = &mut tree {
-                tree.searching = false;
-                tree.index = Default::default();
-                tree.reveal(&data.root, path);
-                tree.expanded.toggle(path.clone());
-                data.root.clone()
-            } else {
-                stdx::path::normalize(path)
-            };
-            return match content(
-                &new_root,
-                tree.as_ref(),
-                &cx.editor.config().file_explorer,
-                || false,
-            ) {
-                Ok(options) => picker::PickerCallbackResult::Replace {
-                    options,
-                    editor_data: ExplorerData {
-                        root: new_root,
-                        theme: Arc::new(cx.editor.theme.clone()),
-                        show_icons: cx.editor.config().icons,
-                        tree,
-                    },
-                },
-                Err(err) => {
-                    cx.editor.set_error(|| err.to_string());
-                    picker::PickerCallbackResult::KeepOpen
-                }
-            };
-        }
-
-        if let Err(err) = cx.editor.open(path, action) {
-            cx.editor.set_error(|| {
-                if let Some(err) = err.source() {
-                    format!("{}", err)
-                } else {
-                    format!("unable to open \"{}\"", path.display())
-                }
-            });
-            return picker::PickerCallbackResult::KeepOpen;
-        }
-        picker::PickerCallbackResult::Close
-    })
     .with_title("File Explorer")
+    .with_open_all_target(|_, (path, is_dir)| (!is_dir).then(|| path.as_path().into()))
     .with_preview(|_editor, (path, _is_dir)| Some((path.as_path().into(), None)))
     .with_quicklist(|_editor, (path, is_dir)| {
         if *is_dir {
@@ -201,37 +153,26 @@ pub(super) fn picker(
             position: QuicklistPosition::None,
         })
     })
-    .with_file_updates(
-        editor,
-        |data| &data.root,
-        |query, editor, data, cancel| {
-            let config = editor.config().file_explorer.clone();
-            let query = query.to_owned();
-            Box::pin(async move {
-                Ok(tokio::task::spawn_blocking(move || {
-                    if let Some(tree) = data.tree.as_ref().filter(|_| !query.is_empty()) {
-                        let rows = search_index(&data.root, &config, || cancel.is_canceled())?;
-                        let mut index = tree.index.lock().unwrap();
-                        if cancel.is_canceled() {
-                            return Ok(Vec::new());
-                        }
-                        *index = Some(rows.clone());
-                        return Ok(matches(&data.root, &query, &rows).0);
-                    }
-                    content(&data.root, data.tree.as_ref(), &config, || {
-                        cancel.is_canceled()
-                    })
-                })
-                .await??)
-            })
-        },
-    )
+    .with_file_updates(editor, |data| &data.root, tree::refresh, Default::default())
     .with_refresh_generation(editor, Editor::file_operation_revision)
     .with_item_key(|(path, _)| path.clone())
     .with_item_data_actions(|maps| &maps.file_explorer, action);
 
     Ok(if tree_mode {
-        picker.with_query_options(query)
+        picker
+            .with_query_options(query)
+            .with_async_query_options(query_async)
+            .with_query_updates(move |editor, data| {
+                let current = editor.file_operation_revision();
+                let current_config = &editor.config().file_explorer;
+                if current == revision && current_config == &config {
+                    return false;
+                }
+                revision = current;
+                config = current_config.clone();
+                data.tree.as_ref().unwrap().clear_index();
+                true
+            })
     } else {
         picker
     })
@@ -310,6 +251,87 @@ fn directory_content_cancellable(
 
 type ActionResult = PickerCallbackResult<ExplorerItem, ExplorerData>;
 
+fn accept(
+    cx: &mut Context,
+    item: &ExplorerItem,
+    data: &ExplorerData,
+    action: Action,
+) -> ActionResult {
+    let (path, is_dir) = item;
+    if *is_dir {
+        return if data.tree.is_some() {
+            fold_directory(cx.editor, Some(item), data, DirectoryAction::Toggle)
+        } else {
+            replace_directory(cx.editor, stdx::path::normalize(path), None)
+        };
+    }
+
+    if let Err(err) = cx.editor.open(path, action) {
+        cx.editor.set_error(|| {
+            if let Some(err) = err.source() {
+                format!("{}", err)
+            } else {
+                format!("unable to open \"{}\"", path.display())
+            }
+        });
+        return PickerCallbackResult::KeepOpen;
+    }
+    PickerCallbackResult::Close
+}
+
+fn replace_directory(
+    editor: &mut Editor,
+    root: PathBuf,
+    tree: Option<ExplorerTree>,
+) -> ActionResult {
+    match content(&root, tree.as_ref(), &editor.config().file_explorer, || {
+        false
+    }) {
+        Ok(options) => PickerCallbackResult::Replace {
+            options,
+            editor_data: ExplorerData {
+                root,
+                theme: Arc::new(editor.theme.clone()),
+                show_icons: editor.config().icons,
+                tree,
+            },
+        },
+        Err(err) => {
+            editor.set_error(|| err.to_string());
+            PickerCallbackResult::KeepOpen
+        }
+    }
+}
+
+fn fold_directory(
+    editor: &mut Editor,
+    item: Option<&ExplorerItem>,
+    data: &ExplorerData,
+    action: DirectoryAction,
+) -> ActionResult {
+    let Some(mut tree) = data.tree.clone() else {
+        return PickerCallbackResult::KeepOpen;
+    };
+    let changed = match (action, item) {
+        (DirectoryAction::CloseAll, _) => tree.expanded.clear(),
+        (DirectoryAction::Toggle, Some((path, true))) => {
+            tree.reveal(&data.root, path);
+            tree.expanded.toggle(path.clone());
+            true
+        }
+        (DirectoryAction::Open | DirectoryAction::Close, Some((path, true))) => tree
+            .expanded
+            .set_expanded(path.clone(), action == DirectoryAction::Open),
+        _ => false,
+    };
+    if !changed {
+        return PickerCallbackResult::KeepOpen;
+    }
+    tree.searching = false;
+    tree.reset_index();
+    replace_directory(editor, data.root.clone(), Some(tree))
+}
+
 /// Run an explorer item action for the selected entry of the directory `data.root`.
 pub(super) fn action(
     cx: &mut Context,
@@ -320,6 +342,11 @@ pub(super) fn action(
     // `../` is a navigation entry, not something to move, copy or delete.
     let selected = item.filter(|(path, _)| path.file_name().is_some());
     match action {
+        PickerItemAction::Directory(action)
+            if data.tree.as_ref().is_some_and(|tree| !tree.searching) =>
+        {
+            fold_directory(cx.editor, selected, data, action)
+        }
         PickerItemAction::CreatePath => prompt(
             "create:",
             directory_prefix(if data.tree.is_some() {

@@ -10,6 +10,7 @@ pub enum PromptAction {
     Accept,
     MoveWordLeft,
     MoveWordRight,
+    MoveWordEnd,
     MoveLeft,
     MoveRight,
     MoveStart,
@@ -27,6 +28,7 @@ pub enum PromptAction {
     CompletePrevious,
     ExitSelection,
     InsertRegister,
+    ToggleSearchSyntax,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -43,7 +45,9 @@ pub enum PickerAction {
     AcceptKeepOpen,
     AcceptHorizontalSplit,
     AcceptVerticalSplit,
+    OpenAll,
     TogglePreview,
+    ToggleLoading,
     ToggleReplacement,
     ToggleCaseSensitive,
     ReplaceAll,
@@ -77,11 +81,27 @@ pub enum PickerItemAction {
     DeleteBranch,
     CreateWorktree,
     RemoveWorktree,
+    LockWorktree,
+    UnlockWorktree,
     CreatePath,
     MovePath,
     CopyPath,
     DeletePath,
     YankPath,
+    #[serde(untagged)]
+    Directory(DirectoryAction),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub enum DirectoryAction {
+    #[serde(rename = "fold_open")]
+    Open,
+    #[serde(rename = "fold_close")]
+    Close,
+    #[serde(rename = "fold_toggle")]
+    Toggle,
+    #[serde(rename = "fold_all")]
+    CloseAll,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -92,6 +112,7 @@ pub enum SidebarAction {
     Hide,
     NextView,
     PreviousView,
+    Resize,
     #[serde(untagged)]
     Picker(PickerAction),
 }
@@ -104,6 +125,7 @@ impl SidebarAction {
             Self::Hide => "Hide file explorer",
             Self::NextView => "Focus next window",
             Self::PreviousView => "Focus previous window",
+            Self::Resize => "Resize file explorer",
             Self::Picker(action) => action.description(),
         }
     }
@@ -121,9 +143,11 @@ impl PickerAction {
             Self::Cancel => "Cancel",
             Self::Accept => "Open selection",
             Self::AcceptKeepOpen => "Open selection and keep explorer focused",
-            Self::AcceptHorizontalSplit => "Open in horizontal split",
-            Self::AcceptVerticalSplit => "Open in vertical split",
+            Self::AcceptHorizontalSplit => "Open in a split below",
+            Self::AcceptVerticalSplit => "Open in a split to the right",
+            Self::OpenAll => "Open all matching files",
             Self::TogglePreview => "Toggle preview",
+            Self::ToggleLoading => "Pause loading, continue, or retry",
             Self::ToggleReplacement => "Toggle replacement input",
             Self::ToggleCaseSensitive => "Toggle case sensitivity",
             Self::ReplaceAll => "Replace all",
@@ -149,10 +173,18 @@ impl PickerAction {
                 PickerItemAction::CopyPath => "Copy file or directory",
                 PickerItemAction::DeletePath => "Delete file or directory",
                 PickerItemAction::YankPath => "Yank path",
+                PickerItemAction::Directory(action) => match action {
+                    DirectoryAction::Open => "Expand selected directory",
+                    DirectoryAction::Close => "Collapse selected directory",
+                    DirectoryAction::Toggle => "Toggle selected directory",
+                    DirectoryAction::CloseAll => "Collapse all directories",
+                },
                 PickerItemAction::CreateBranch => "Create branch",
                 PickerItemAction::DeleteBranch => "Delete branch",
                 PickerItemAction::CreateWorktree => "Create worktree",
                 PickerItemAction::RemoveWorktree => "Remove worktree",
+                PickerItemAction::LockWorktree => "Lock worktree",
+                PickerItemAction::UnlockWorktree => "Unlock worktree",
             },
         }
     }
@@ -226,8 +258,8 @@ fn bindings<A: Copy>(entries: &[(&str, A)]) -> Keymap<A> {
     let mut keys = Keymap::default();
     for &(key, action) in entries {
         assert!(
-            keys.0
-                .insert(key.parse().unwrap(), Binding::Actions(vec![action]))
+            keys.bindings
+                .insert(key.parse().unwrap(), Binding::Action(action))
                 .is_none(),
             "duplicate default binding: {key}"
         );
@@ -252,14 +284,24 @@ impl ComponentKeymaps {
     }
 
     pub fn sidebar(explorer: Keymap<PickerAction>) -> Keymap<SidebarAction> {
+        use DirectoryAction as D;
+        use PickerAction as P;
         use SidebarAction as S;
         let mut keys = Self::sidebar_filter(explorer);
         keys.merge(bindings(&[
             ("/", S::Filter),
-            ("j", S::Picker(PickerAction::MoveDown)),
-            ("k", S::Picker(PickerAction::MoveUp)),
+            ("j", S::Picker(P::MoveDown)),
+            ("k", S::Picker(P::MoveUp)),
             ("q", S::Hide),
         ]));
+        let goto = bindings(&[("g", S::Picker(P::MoveStart)), ("e", S::Picker(P::MoveEnd))]);
+        let directory = |action| S::Picker(P::Item(PickerItemAction::Directory(action)));
+        let fold = bindings(&[
+            ("o", directory(D::Open)),
+            ("c", directory(D::Close)),
+            ("a", directory(D::Toggle)),
+            ("C", directory(D::CloseAll)),
+        ]);
         let windows = bindings(&[
             ("l", S::FocusEditor),
             ("C-l", S::FocusEditor),
@@ -270,9 +312,12 @@ impl ComponentKeymaps {
             ("q", S::Hide),
             ("C-q", S::Hide),
             ("b", S::Hide),
+            ("r", S::Resize),
         ]);
-        keys.0
-            .insert("C-w".parse().unwrap(), Binding::Keys(windows));
+        keys.bindings.extend(
+            [("g", goto), ("z", fold), ("C-w", windows)]
+                .map(|(key, node)| (key.parse().unwrap(), Binding::Node(node))),
+        );
         keys
     }
     pub fn git_picker(mut shared: Keymap<PickerAction>) -> Keymap<PickerAction> {
@@ -281,6 +326,7 @@ impl ComponentKeymaps {
             ("A-p", PickerAction::PreviewPrevious),
             ("A-n", PickerAction::PreviewNext),
             ("A-a", PickerAction::Item(I::Actions)),
+            ("A-A", PickerAction::OpenAll),
             ("A-s", PickerAction::Item(I::Stage)),
             ("A-u", PickerAction::Item(I::Unstage)),
             ("A-z", PickerAction::Item(I::Stash)),
@@ -309,6 +355,9 @@ impl ComponentKeymaps {
     }
 
     pub fn branch_picker(mut shared: Keymap<PickerAction>) -> Keymap<PickerAction> {
+        shared
+            .bindings
+            .retain(|_, binding| binding.actions() != Some(&[PickerAction::ToggleLoading]));
         shared.merge(bindings(&[
             ("A-n", PickerAction::Item(PickerItemAction::CreateBranch)),
             ("A-d", PickerAction::Item(PickerItemAction::DeleteBranch)),
@@ -317,9 +366,14 @@ impl ComponentKeymaps {
     }
 
     pub fn worktree_picker(mut shared: Keymap<PickerAction>) -> Keymap<PickerAction> {
+        shared
+            .bindings
+            .retain(|_, binding| binding.actions() != Some(&[PickerAction::ToggleLoading]));
         shared.merge(bindings(&[
             ("A-n", PickerAction::Item(PickerItemAction::CreateWorktree)),
             ("A-d", PickerAction::Item(PickerItemAction::RemoveWorktree)),
+            ("A-l", PickerAction::Item(PickerItemAction::LockWorktree)),
+            ("A-u", PickerAction::Item(PickerItemAction::UnlockWorktree)),
         ]));
         shared
     }
@@ -358,11 +412,13 @@ impl Default for ComponentKeymaps {
             ("esc", K::Cancel),
             ("C-c", K::Cancel),
             ("C-q", K::PopulateQuicklist),
+            ("A-a", K::OpenAll),
             ("A-ret", K::AcceptKeepOpen),
             ("ret", K::Accept),
             ("C-s", K::AcceptHorizontalSplit),
             ("C-v", K::AcceptVerticalSplit),
             ("C-t", K::TogglePreview),
+            ("C-l", K::ToggleLoading),
             ("A-r", K::ToggleReplacement),
             ("A-c", K::ToggleCaseSensitive),
             ("C-ret", K::ReplaceAll),
@@ -371,8 +427,6 @@ impl Default for ComponentKeymaps {
             ("A-up", K::PreviewScrollUp),
             ("A-j", K::PreviewScrollDown),
             ("A-down", K::PreviewScrollDown),
-            ("A-left", K::PreviewPrevious),
-            ("A-right", K::PreviewNext),
             ("A-o", K::OpenPreview),
         ]);
         Self {
@@ -382,16 +436,22 @@ impl Default for ComponentKeymaps {
                 ("ret", P::Accept),
                 ("A-b", P::MoveWordLeft),
                 ("C-left", P::MoveWordLeft),
+                ("A-left", P::MoveWordLeft),
                 ("A-f", P::MoveWordRight),
                 ("C-right", P::MoveWordRight),
+                ("A-right", P::MoveWordEnd),
                 ("C-b", P::MoveLeft),
                 ("left", P::MoveLeft),
                 ("C-f", P::MoveRight),
                 ("right", P::MoveRight),
                 ("C-e", P::MoveEnd),
                 ("end", P::MoveEnd),
+                ("C-end", P::MoveEnd),
+                ("Meta-right", P::MoveEnd),
                 ("C-a", P::MoveStart),
                 ("home", P::MoveStart),
+                ("C-home", P::MoveStart),
+                ("Meta-left", P::MoveStart),
                 ("C-w", P::DeleteWordBackward),
                 ("A-backspace", P::DeleteWordBackward),
                 ("C-backspace", P::DeleteWordBackward),
@@ -400,6 +460,7 @@ impl Default for ComponentKeymaps {
                 ("C-del", P::DeleteWordForward),
                 ("C-k", P::DeleteToEnd),
                 ("C-u", P::DeleteToStart),
+                ("Meta-backspace", P::DeleteToStart),
                 ("C-h", P::DeleteBackward),
                 ("backspace", P::DeleteBackward),
                 ("S-backspace", P::DeleteBackward),
@@ -414,6 +475,7 @@ impl Default for ComponentKeymaps {
                 ("S-tab", P::CompletePrevious),
                 ("C-q", P::ExitSelection),
                 ("C-r", P::InsertRegister),
+                ("A-r", P::ToggleSearchSyntax),
             ]),
             buffer_picker: picker.clone(),
             quicklist_picker: quicklist_picker_keymap(&picker),
@@ -465,14 +527,12 @@ impl Default for ComponentKeymaps {
 }
 
 pub(crate) fn action_hint<A: PartialEq>(keys: &Keymap<A>, action: &A) -> String {
-    keys.0
+    keys.bindings
         .iter()
         .filter_map(|(key, binding)| {
             let suffix = match binding {
-                Binding::Actions(actions) if actions.as_slice() == std::slice::from_ref(action) => {
-                    String::new()
-                }
-                Binding::Keys(keys) => {
+                binding if binding.actions() == Some(std::slice::from_ref(action)) => String::new(),
+                Binding::Node(keys) => {
                     let hint = action_hint(keys, action);
                     if hint == "unbound" {
                         return None;

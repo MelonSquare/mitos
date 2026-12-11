@@ -1,5 +1,5 @@
-//! Editor operations requested by language servers. Transport dispatch and replies
-//! remain with the frontend; configuration lookup lives on the LSP client.
+//! Editor operations requested by language servers. Inbound dispatch owns replies;
+//! configuration lookup lives on the LSP client.
 
 use lsp_client::UriExt as _;
 use std::sync::Arc;
@@ -13,35 +13,62 @@ use lsp_client::{
 use crate::Editor;
 
 impl Editor {
-    /// Validate the requesting server and apply edits using its negotiated encoding.
-    pub fn handle_workspace_edit(
+    /// Server requests wait for annotation consent before replying or applying any changes.
+    pub fn request_workspace_edit_from_server(
         &mut self,
-        server_id: LanguageServerId,
+        server: LanguageServerId,
         params: lsp::ApplyWorkspaceEditParams,
-    ) -> Result<lsp::ApplyWorkspaceEditResponse, jsonrpc::Error> {
-        let server = self
-            .language_server_by_id(server_id)
-            .ok_or_else(|| jsonrpc::Error {
-                code: jsonrpc::ErrorCode::InvalidRequest,
-                message: format!("Unknown language server: {server_id}"),
-                data: None,
-            })?;
-        if !server.is_initialized() {
-            return Err(jsonrpc::Error {
-                code: jsonrpc::ErrorCode::InvalidRequest,
-                message: "Server must be initialized to request workspace edits".to_string(),
-                data: None,
-            });
+        completed: impl FnOnce(&mut Editor, Result<lsp::ApplyWorkspaceEditResponse, jsonrpc::Error>)
+            + Send
+            + 'static,
+    ) {
+        if !self
+            .language_server_by_id(server)
+            .is_some_and(|server| server.is_initialized())
+        {
+            completed(
+                self,
+                Err(jsonrpc::Error {
+                    code: jsonrpc::ErrorCode::InvalidRequest,
+                    message: "Server must be active and initialized to request workspace edits"
+                        .into(),
+                    data: None,
+                }),
+            );
+            return;
         }
-        let result = self.apply_workspace_edit(server.offset_encoding(), &params.edit);
-        Ok(lsp::ApplyWorkspaceEditResponse {
-            applied: result.is_ok(),
-            failure_reason: result.as_ref().err().map(|err| err.kind.to_string()),
-            failed_change: result
-                .as_ref()
-                .err()
-                .map(|err| err.failed_change_idx as u32),
-        })
+        let context = crate::workspace_edit::confirmation::EditContext {
+            label: params.label,
+            is_refactoring: params
+                .metadata
+                .is_some_and(|metadata| metadata.is_refactoring == Some(true)),
+        };
+        self.request_workspace_edit_with_context(
+            server,
+            params.edit,
+            context,
+            move |editor, result| {
+                let failed_change = result
+                    .as_ref()
+                    .err()
+                    .and_then(|error| error.downcast_ref::<crate::workspace_edit::ApplyEditError>())
+                    .map(|error| error.failed_change_idx as u32);
+                let response = lsp::ApplyWorkspaceEditResponse {
+                    applied: result.as_ref().is_ok_and(|applied| *applied),
+                    failure_reason: match &result {
+                        Ok(true) => None,
+                        Ok(false) => Some("Workspace edit was canceled".into()),
+                        Err(error) => Some(
+                            error
+                                .downcast_ref::<crate::workspace_edit::ApplyEditError>()
+                                .map_or_else(|| error.to_string(), |error| error.kind.to_string()),
+                        ),
+                    },
+                    failed_change,
+                };
+                completed(editor, Ok(response));
+            },
+        );
     }
 
     /// Register supported dynamic capabilities and their required filesystem roots.

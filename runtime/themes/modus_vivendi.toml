@@ -6,6 +6,19 @@
 
 # Syntax highlighting
 # -------------------
+# Source annotations and picker matches can be styled independently.
+# Interface and readonly symbol styles.
+"ui.welcome.heading" = "red-cooler"
+"ui.welcome.command" = "blue-cooler"
+"variable.readonly" = "blue-cooler"
+"variable.other.member.readonly" = "blue-cooler"
+
+"ui.picker.match" = "red-cooler"
+"comment.error" = "red"
+"comment.warning" = "yellow-warmer"
+"comment.info" = "cyan-cooler"
+"comment.hint" = "blue-cooler"
+
 "type" = "cyan-cooler"
 "constructor" = "cyan-cooler"
 
@@ -60,6 +73,7 @@ punctuation = "fg-dim"
 # User Interface
 # --------------
 
+"ui.link" = { modifiers = ["underlined"] }
 "ui.background" = { bg = "bg-main" }
 "ui.background.separator" = { fg = "fg-dim" }
 
@@ -119,6 +133,8 @@ punctuation = "fg-dim"
 "ui.cursorline.primary" = { bg = "bg-hl-line" }
 
 "ui.highlight" = { bg = "bg-hl-line" }
+# A nuanced palette background keeps references separate from bg-inactive selections.
+"ui.highlight.symbol" = { bg = "bg-blue-nuanced" }
 "ui.highlight.frameline" = { bg = "bg-paren-match" }
 
 "ui.menu" = { fg = "fg-main", bg = "bg-dim" }

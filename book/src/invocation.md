@@ -27,7 +27,7 @@ ms --hsplit README.md Cargo.toml
 ms --working-dir /path/to/project src/main.rs
 ```
 
-`--vsplit` and `--hsplit` open each file in a separate view.
+`--vsplit` opens files side by side. `--hsplit` opens them one above the other.
 `-w` is the short form of `--working-dir`. File arguments are resolved relative
 to the shell's directory before the working directory is changed.
 See [Files, buffers, and splits](./files.md) for managing them inside Mitos.
@@ -51,6 +51,8 @@ for the editor interface.
 | `--tutor` | Open the interactive tutorial |
 | `-c <file>` / `--config <file>` | Use another `config.toml` |
 | `--health [category]` | Check setup; use a language name, `clipboard`, `languages`, `all-languages`, or `all` |
+| `--summary` | With `--health`, hide routine paths, arguments, and capability lists |
+| `--no-color` | With `--health`, disable all output styling |
 | `-g fetch` / `--grammar fetch` | Download configured grammar sources |
 | `-g build` / `--grammar build` | Compile configured grammars |
 | `--strict` | Exit on an error in operations such as grammar fetching |

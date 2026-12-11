@@ -1,5 +1,7 @@
 use crate::compositor::DrawContext;
+use crate::keymap::KeyTrieNodeExt as _;
 mod render;
+mod resize;
 use super::highlights::primary_native_cursor_kind;
 use crate::repeat::InsertEvent;
 use crate::{
@@ -7,7 +9,7 @@ use crate::{
     compositor::{Component, Context, Cursor, Event, EventResult},
     events::OnModeSwitch,
     key,
-    keymap::{KeymapResult, Keymaps},
+    keymap::{consume_count_key, KeymapResult, Keymaps},
     ui::{layout::ApplicationLayout, Completion},
 };
 use render::{PaneOptions, PaneRenderer};
@@ -15,7 +17,8 @@ use stdx::rope::RopeExt as _;
 
 use editor_config::BufferLine;
 use editor_core::{movement::Direction, unicode::width::UnicodeWidthStr, Range, Selection};
-use std::{mem::take, num::NonZeroUsize};
+use std::num::NonZeroUsize;
+use tokio::time::Instant;
 use ui_core::{
     input::{KeyEvent, MouseButton, MouseEvent, MouseEventKind},
     keyboard::{KeyCode, KeyModifiers},
@@ -28,7 +31,7 @@ use view::{
 };
 
 use tui::{
-    buffer::{Buffer as Surface, BufferExt as _},
+    buffer::Buffer as Surface,
     layout::{Alignment, Constraint, Layout},
     widgets::{Paragraph, Widget},
 };
@@ -36,7 +39,9 @@ use tui::{
 pub struct EditorView {
     pub(super) sidebar: Option<super::sidebar::Sidebar>,
     sidebar_area: Option<Rect>,
+    resizing: Option<resize::Resize>,
     pub keymaps: Keymaps,
+    pending_auto_info_since: Option<Instant>,
     on_next_key: Option<OnKeyCallback>,
     pseudo_pending: Vec<KeyEvent>,
     pub(crate) repeat: crate::repeat::RepeatController,
@@ -51,7 +56,9 @@ impl EditorView {
         Self {
             sidebar: None,
             sidebar_area: None,
+            resizing: None,
             keymaps,
+            pending_auto_info_since: None,
             on_next_key: None,
             pseudo_pending: Vec::new(),
             repeat: crate::repeat::RepeatController::default(),
@@ -65,6 +72,7 @@ impl EditorView {
         editor.cancel_completions();
         self.clear_completion(editor);
         self.keymaps.reset();
+        self.pending_auto_info_since = None;
         self.on_next_key = None;
         self.pseudo_pending.clear();
         editor.autoinfo = None;
@@ -144,7 +152,8 @@ impl EditorView {
         let mut last_mode = mode;
         self.pseudo_pending.extend(self.keymaps.pending());
         let key_result = self.keymaps.get(mode, event);
-        cxt.editor.autoinfo = self.keymaps.sticky().map(|node| node.infobox());
+        cxt.editor.autoinfo = self.keymaps.sticky();
+        self.pending_auto_info_since = None;
 
         let mut execute_command = |command: &commands::MappableCommand| {
             command.execute(cxt);
@@ -181,7 +190,12 @@ impl EditorView {
             KeymapResult::Matched(command) => {
                 execute_command(command);
             }
-            KeymapResult::Pending(node) => cxt.editor.autoinfo = Some(node.infobox()),
+            KeymapResult::Pending(node) => {
+                if !node.is_sticky {
+                    self.pending_auto_info_since = Some(Instant::now());
+                }
+                cxt.editor.autoinfo = Some(node.infobox());
+            }
             KeymapResult::MatchedSequence(commands) => {
                 for command in commands {
                     if !execute_command(command) {
@@ -227,23 +241,14 @@ impl EditorView {
     }
 
     fn command_mode(&mut self, mode: Mode, cxt: &mut commands::Context, event: KeyEvent) {
-        match (event, cxt.interaction.count) {
-            // If the count is already started and the input is a number, always continue the count.
-            (key!(i @ '0'..='9'), Some(count)) => {
-                let i = i.to_digit(10).unwrap() as usize;
-                let count = count.get() * 10 + i;
-                if count > 100_000_000 {
-                    return;
-                }
-                cxt.interaction.count = NonZeroUsize::new(count);
-            }
-            // A non-zero digit will start the count if that number isn't used by a keymap.
-            (key!(i @ '1'..='9'), None) if !self.keymaps.contains_key(mode, event) => {
-                let i = i.to_digit(10).unwrap() as usize;
-                cxt.interaction.count = NonZeroUsize::new(i);
-            }
+        if consume_count_key(&mut cxt.interaction.count, event, || {
+            !self.keymaps.contains_key(mode, event)
+        }) {
+            return;
+        }
+        match event {
             // special handling for repeat operator
-            (key!('.'), _) if self.keymaps.pending().is_empty() => {
+            key!('.') if self.keymaps.pending().is_empty() => {
                 if let Some(plan) = self.repeat.begin_replay() {
                     let count = cxt.interaction.count.map_or(1, NonZeroUsize::into);
                     let result = plan.replay(cxt, count, |cx, key| self.insert_mode(cx, key));
@@ -606,6 +611,9 @@ impl Component for EditorView {
         event: &Event,
         context: &mut crate::compositor::Context,
     ) -> EventResult {
+        if self.handle_resize_event(event, context) {
+            return EventResult::Consumed(None);
+        }
         if let Event::Mouse(mouse) = event {
             let in_sidebar = self.sidebar_area.is_some_and(|area| {
                 mouse.column >= area.x
@@ -618,28 +626,15 @@ impl Component for EditorView {
             }
             if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
                 if in_sidebar && !self.sidebar_focused() {
-                    let callbacks = {
-                        let mut cx = commands::Context {
-                            config: context.config,
-                            editor: context.editor,
-                            interaction: context.interaction,
-                            count: None,
-                            register: None,
-                            callback: Vec::new(),
-                            on_next_key_callback: None,
-                            jobs: context.jobs,
-                        };
+                    let callback = {
+                        let mut cx = commands::Context::from_ui(context);
                         self.handle_non_key_input(&mut cx);
                         cx.interaction.count = None;
                         cx.interaction.selected_register = None;
-                        cx.callback
+                        cx.take_callback()
                     };
                     self.focus_visible_sidebar(context.editor);
-                    return EventResult::Consumed(Some(Box::new(move |compositor, cx| {
-                        for callback in callbacks {
-                            callback(compositor, cx);
-                        }
-                    })));
+                    return EventResult::Consumed(callback);
                 } else if !in_sidebar && let Some(sidebar) = &mut self.sidebar {
                     sidebar.focus_buffer();
                 }
@@ -651,16 +646,7 @@ impl Component for EditorView {
         if self.sidebar_focused() && matches!(event, Event::Key(_) | Event::Paste(_)) {
             return self.sidebar.as_mut().unwrap().handle_event(event, context);
         }
-        let mut cx = commands::Context {
-            config: context.config,
-            editor: context.editor,
-            interaction: context.interaction,
-            count: None,
-            register: None,
-            callback: Vec::new(),
-            on_next_key_callback: None,
-            jobs: context.jobs,
-        };
+        let mut cx = commands::Context::from_ui(context);
 
         // Lifecycle updates may be queued while input is already ready. Never let
         // a stale menu consume input after its shared session was invalidated.
@@ -703,6 +689,30 @@ impl Component for EditorView {
                     return EventResult::Consumed(None);
                 }
 
+                if key == crate::ctrl!('c') {
+                    if self.on_next_key.take().is_some()
+                        || !self.keymaps.pending().is_empty()
+                        || self.keymaps.sticky().is_some()
+                        || cx.interaction.count.is_some()
+                        || cx.interaction.selected_register.is_some()
+                    {
+                        self.keymaps.reset();
+                        self.pseudo_pending.clear();
+                        self.pending_auto_info_since = None;
+                        cx.editor.autoinfo = None;
+                        cx.interaction.count = None;
+                        cx.interaction.selected_register = None;
+                        return EventResult::Consumed(None);
+                    }
+                    if self.completion.is_some() {
+                        self.clear_completion(cx.editor);
+                        return EventResult::Consumed(None);
+                    }
+                    if cx.editor.cancel_activity(view::doc!(cx.editor).id()) {
+                        return EventResult::Consumed(None);
+                    }
+                }
+
                 // clear status
                 cx.editor.status_msg = None;
 
@@ -714,23 +724,25 @@ impl Component for EditorView {
                             // let completion swallow the event if necessary
                             let mut consumed = false;
                             if let Some(completion) = &mut self.completion {
+                                let preserves_completion =
+                                    self.keymaps.preserves_completion(mode, key);
+                                let pending_command = !self.keymaps.pending().is_empty()
+                                    || self.keymaps.sticky().is_some();
                                 let res = {
                                     // use a fake context here
-                                    let mut cx = Context {
-                                        config: cx.config,
-                                        editor: cx.editor,
-                                        interaction: cx.interaction,
-                                        jobs: cx.jobs,
-                                        scroll: None,
-                                        image_picker: None,
-                                        is_cursor_owner: false,
-                                    };
+                                    let mut cx = cx.as_ui();
 
-                                    match completion.handle_event(event, &mut cx) {
+                                    let result = if pending_command {
+                                        EventResult::Ignored(None)
+                                    } else {
+                                        completion.handle_event(event, &mut cx)
+                                    };
+                                    match result {
                                         EventResult::Consumed(callback) => {
                                             consumed = true;
                                             Some(callback)
                                         }
+                                        _ if preserves_completion => None,
                                         _ => match completion.accept(&mut cx) {
                                             EventResult::Consumed(callback) => Some(callback),
                                             _ => None,
@@ -766,7 +778,7 @@ impl Component for EditorView {
                 }
 
                 // appease borrowck
-                let callbacks = take(&mut cx.callback);
+                let callback = cx.take_callback();
 
                 // if the command consumed the last view, skip the render.
                 // on the next loop cycle the Application will then terminate.
@@ -785,17 +797,6 @@ impl Component for EditorView {
                 if mode != Mode::Insert {
                     cx.editor.commit_changes();
                 }
-                let callback = if callbacks.is_empty() {
-                    None
-                } else {
-                    let callback: crate::compositor::Callback = Box::new(move |compositor, cx| {
-                        for callback in callbacks {
-                            callback(compositor, cx)
-                        }
-                    });
-                    Some(callback)
-                };
-
                 EventResult::Consumed(callback)
             }
 
@@ -816,6 +817,10 @@ impl Component for EditorView {
 
     fn update(&mut self, area: Rect, cx: &mut Context) {
         let (layout, sidebar_area) = self.layout(cx.editor, area);
+        if sidebar_area.is_none() && self.resizing.as_ref().is_some_and(|resize| resize.sidebar) {
+            self.finish_resize(cx.editor, true);
+            cx.interaction.count = None;
+        }
         self.sidebar_area = sidebar_area;
         cx.interaction.sidebar_visible = sidebar_area.is_some();
         if let Some(sidebar) = &mut self.sidebar {
@@ -840,7 +845,6 @@ impl Component for EditorView {
         let (layout, sidebar_area) = self.layout(cx.editor, area);
         let sidebar_focused = self.sidebar_focused();
         cx.editor_cursor = self.renderer.render(
-            cx.editor,
             layout,
             surface,
             PaneOptions {
@@ -850,7 +854,7 @@ impl Component for EditorView {
                 true_color: cx.config.terminal.true_color || crate::true_color(),
                 selected_register: cx.interaction.selected_register,
             },
-            &mut cx.hyperlinks.borrow_mut(),
+            cx,
         );
 
         if let Some(sidebar_area) = sidebar_area {
@@ -869,14 +873,21 @@ impl Component for EditorView {
             .as_ref()
             .filter(|sidebar| sidebar.focused())
             .and_then(|sidebar| sidebar.infobox(&cx.config.component_keys));
-        let info = if sidebar_focused {
+        let info = if !config.auto_info {
+            None
+        } else if sidebar_focused && self.resizing.is_none() {
             sidebar_info.as_ref()
+        } else if let Some(since) = self.pending_auto_info_since
+            && since.elapsed() < config.auto_info_delay
+        {
+            if let Some(due) = since.checked_add(config.auto_info_delay) {
+                cx.request_animation_at(due);
+            }
+            None
         } else {
             cx.editor.autoinfo.as_ref()
         };
-        if config.auto_info
-            && let Some(info) = info
-        {
+        if let Some(info) = info {
             // Global statuslines are already outside layout.editor; per-view
             // statuslines occupy its bottom row.
             let info_area = layout
@@ -926,8 +937,8 @@ impl Component for EditorView {
         // A message replaces the whole statusline; transient indicators replace only
         // their own cells so an idle command line leaves the statusline visible.
         if overlay && cx.editor.status_msg.is_some() {
-            cx.hyperlinks.borrow_mut().clear(layout.commandline);
-            surface.clear_with(layout.commandline, background);
+            cx.exclude_cursor(layout.commandline);
+            cx.clear_area(surface, layout.commandline, background);
         }
 
         // render status msg
@@ -948,13 +959,20 @@ impl Component for EditorView {
 
         if show_pending {
             let mut disp = String::new();
-            if let Some(count) = cx.interaction.count {
+            let (count, pending, pseudo_pending) = match &self.sidebar {
+                Some(sidebar) if sidebar_focused && self.resizing.is_none() => {
+                    (sidebar.count, sidebar.pending_keys(), &[][..])
+                }
+                _ => (
+                    cx.interaction.count,
+                    self.keymaps.pending(),
+                    self.pseudo_pending.as_slice(),
+                ),
+            };
+            if let Some(count) = count {
                 disp.push_str(&count.to_string())
             }
-            for key in self.keymaps.pending() {
-                disp.push_str(&key.key_sequence_format());
-            }
-            for key in &self.pseudo_pending {
+            for key in pending.iter().chain(pseudo_pending) {
                 disp.push_str(&key.key_sequence_format());
             }
             let style = cx.editor.theme.get("ui.text");
@@ -963,8 +981,8 @@ impl Component for EditorView {
                 .unwrap_or(&disp);
             if !overlay || !disp.is_empty() {
                 if overlay {
-                    cx.hyperlinks.borrow_mut().clear(pending_area);
-                    surface.clear_with(pending_area, background);
+                    cx.exclude_cursor(pending_area);
+                    cx.clear_area(surface, pending_area, background);
                 }
                 Paragraph::new(disp)
                     .style(style)
@@ -974,8 +992,8 @@ impl Component for EditorView {
 
             if restricted {
                 if overlay {
-                    cx.hyperlinks.borrow_mut().clear(trust_area);
-                    surface.clear_with(trust_area, background);
+                    cx.exclude_cursor(trust_area);
+                    cx.clear_area(surface, trust_area, background);
                 }
                 let style = style
                     .fg(view::graphics::Color::Yellow)
@@ -986,8 +1004,8 @@ impl Component for EditorView {
             }
             if let Some((reg, _)) = cx.interaction.macro_recording {
                 if overlay {
-                    cx.hyperlinks.borrow_mut().clear(macro_area);
-                    surface.clear_with(macro_area, background);
+                    cx.exclude_cursor(macro_area);
+                    cx.clear_area(surface, macro_area, background);
                 }
                 let disp = format!("[{}]", reg);
                 let style = style
@@ -1009,6 +1027,9 @@ impl Component for EditorView {
     }
 
     fn has_pending_keys(&self) -> bool {
+        if self.resizing.is_some() {
+            return true;
+        }
         if self.sidebar_focused() {
             self.sidebar.as_ref().unwrap().has_pending_keys()
         } else {

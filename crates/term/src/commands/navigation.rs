@@ -103,7 +103,6 @@ fn goto_file_end_impl(cx: &mut Context, movement: Movement) {
 // Store a jump on the jumplist.
 pub(super) fn push_jump(view: &mut View, doc: &mut Document) {
     doc.commit_changes();
-    view.sync_changes(doc);
     let jump = (doc.id(), doc.selection(view.id).clone());
     view.push_jump(doc, jump);
 }
@@ -212,7 +211,7 @@ fn goto_column_impl(cx: &mut Context, movement: Movement) {
 
 pub(super) fn goto_last_accessed_file(cx: &mut Context) {
     let view = view_mut!(cx.editor);
-    if let Some(alt) = view.docs_access_history.pop() {
+    if let Some(alt) = view.pop_last_accessed_document() {
         cx.editor.switch(alt, Action::Replace);
     } else {
         cx.editor.set_error(|| "no last accessed buffer")
@@ -222,26 +221,40 @@ pub(super) fn goto_last_accessed_file(cx: &mut Context) {
 pub(super) fn goto_last_modification(cx: &mut Context) {
     let mode = cx.editor.mode();
     let (view, doc) = current!(cx.editor);
-    let pos = view::editing::last_edit_pos(doc);
-    let text = doc.text().slice(..);
-    if let Some(pos) = pos {
-        let selection = doc
-            .selection(view.id)
-            .clone()
-            .transform(|range| range.put_cursor(text, pos, mode == Mode::Select));
-        push_jump(view, doc);
-        doc.set_selection(view.id, selection);
+    if let Some(pos) = view::editing::last_edit_pos(doc) {
+        jump_to_edit(view, doc, mode, pos);
     }
 }
 
+pub(super) fn goto_older_edit(cx: &mut Context) {
+    navigate_edit_locations(cx, Direction::Backward);
+}
+
+pub(super) fn goto_newer_edit(cx: &mut Context) {
+    navigate_edit_locations(cx, Direction::Forward);
+}
+
+fn navigate_edit_locations(cx: &mut Context, direction: Direction) {
+    let mode = cx.editor.mode();
+    let count = cx.count();
+    let (view, doc) = current!(cx.editor);
+    if let Some(pos) = doc.edit_location(view.id, direction, count) {
+        jump_to_edit(view, doc, mode, pos);
+    }
+}
+
+fn jump_to_edit(view: &mut View, doc: &mut Document, mode: Mode, pos: usize) {
+    let text = doc.text().slice(..);
+    let selection = doc
+        .selection(view.id)
+        .clone()
+        .transform(|range| range.put_cursor(text, pos, mode == Mode::Select));
+    push_jump(view, doc);
+    doc.set_selection(view.id, selection);
+}
+
 pub(super) fn goto_last_modified_file(cx: &mut Context) {
-    let view = view!(cx.editor);
-    let alternate_file = view
-        .last_modified_docs
-        .into_iter()
-        .flatten()
-        .find(|&id| id != view.document_id());
-    if let Some(alt) = alternate_file {
+    if let Some(alt) = view!(cx.editor).last_modified_document() {
         cx.editor.switch(alt, Action::Replace);
     } else {
         cx.editor.set_error(|| "no last modified buffer")
@@ -272,15 +285,9 @@ pub(super) fn jumplist_picker(cx: &mut Context) {
         is_current: bool,
     }
 
-    for (view, _) in cx.editor.tree.views_mut() {
-        for doc_id in view.jumps.iter().map(|e| e.0).collect::<Vec<_>>().iter() {
-            let doc = doc_mut!(cx.editor, doc_id);
-            view.sync_changes(doc);
-        }
-    }
-
-    let new_meta = |view: &View, doc_id: DocumentId, selection: Selection| {
-        let doc = doc!(cx.editor, &doc_id);
+    let documents = &cx.editor.documents;
+    let new_meta = |current: DocumentId, doc_id: DocumentId, selection: Selection| {
+        let doc = &documents[&doc_id];
         let text = doc.text().slice(..);
         let contents = selection
             .fragments(text)
@@ -298,9 +305,23 @@ pub(super) fn jumplist_picker(cx: &mut Context) {
             selection,
             line_start,
             text: contents,
-            is_current: view.document_id() == doc_id,
+            is_current: current == doc_id,
         }
     };
+
+    let options: Vec<_> = cx
+        .editor
+        .tree
+        .views_mut()
+        .flat_map(|(view, _)| {
+            let current = view.document_id();
+            let new_meta = &new_meta;
+            view.jumps
+                .entries(documents)
+                .rev()
+                .map(move |(doc_id, selection)| new_meta(current, *doc_id, selection.clone()))
+        })
+        .collect();
 
     let columns = [
         ui::PickerColumn::new("id", |item: &JumpMeta, _| item.id.to_string().into()),
@@ -327,12 +348,7 @@ pub(super) fn jumplist_picker(cx: &mut Context) {
         cx.editor.redraw().clone(),
         columns,
         1, // path
-        cx.editor.tree.views().flat_map(|(view, _)| {
-            view.jumps
-                .iter()
-                .rev()
-                .map(|(doc_id, selection)| new_meta(view, *doc_id, selection.clone()))
-        }),
+        options,
         PathStyleConfig::new(cx.editor),
         |cx, meta, action| {
             cx.editor.switch(meta.id, action);

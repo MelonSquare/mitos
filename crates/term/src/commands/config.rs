@@ -191,7 +191,12 @@ pub(super) fn toggle_option(cx: &mut compositor::Context, args: Args) -> anyhow:
 
 #[cold]
 pub(super) fn open_config(cx: &mut compositor::Context, _args: Args) -> anyhow::Result<()> {
-    cx.editor.open(&loader::config_file(), Action::Replace)?;
+    let directive = loader::config::schema_directive("config.toml");
+    cx.editor.open_with_initial_line(
+        &loader::config_file(),
+        Action::Replace,
+        directive.as_deref(),
+    )?;
     Ok(())
 }
 
@@ -261,8 +266,9 @@ fn prompt_migration(cx: &mut compositor::Context, scope: MigrationScope) -> anyh
         message.push_str("\n\nThis changes the project's working tree.");
     }
     // Queue the dialog after the command prompt has closed.
-    cx.jobs.callback(async move {
-        let callback = move |_: &mut view::Editor, compositor: &mut compositor::Compositor| {
+    cx.jobs
+        .sender()
+        .enqueue(crate::job::Callback::ui(move |compositor, _cx| {
             let dialog = ui::Select::new(
                 message,
                 [MigrationChoice::Cancel, MigrationChoice::Migrate],
@@ -277,11 +283,7 @@ fn prompt_migration(cx: &mut compositor::Context, scope: MigrationScope) -> anyh
                 },
             );
             compositor.push(Box::new(dialog));
-        };
-        Ok(crate::job::Callback::ui(move |compositor, cx| {
-            callback(cx.editor, compositor)
-        }))
-    });
+        }));
     Ok(())
 }
 

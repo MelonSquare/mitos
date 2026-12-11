@@ -42,6 +42,33 @@ workspace is trusted; see [Workspace trust](./workspace-trust.md).
 Unknown `config.toml` editor keys are rejected. This makes misspelled settings
 fail visibly instead of being silently ignored.
 
+### Use an existing Helix configuration
+
+Point `MITOS_CONFIG_DIR` at your Helix configuration directory to reuse its
+`config.toml`, `languages.toml`, and custom runtime assets. For example, on
+Linux and macOS:
+
+```sh
+MITOS_CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/helix" ms
+```
+
+In PowerShell on Windows:
+
+```powershell
+$env:MITOS_CONFIG_DIR = "$env:APPDATA\helix"
+ms
+```
+
+This selects one user configuration directory; it does not merge Helix and
+Mitos user configurations. Workspace overrides still use `.mitos/` and require
+workspace trust. Language servers must be installed separately.
+
+Mitos accepts many legacy Helix setting names, but settings, commands, and
+bundled themes can differ. Adjust unsupported entries in a separate copy if
+you need to keep your Helix configuration compatible. `:config-open` and
+`:config-migrate` target the selected configuration, so edits or migration
+also affect Helix when you share the directory.
+
 ## Structure and compatibility
 
 Settings are grouped by feature. For example, use `editor.lsp.messages.enable`
@@ -105,9 +132,39 @@ C-s = ":write"
 
 For common examples, see [Configure Mitos](./editor.md).
 
+Run `ms` in a detected workspace to resume work from your last quit.
+Set `restore-session = true` under `[editor]` to enable this in standalone
+directories, or set it to `false` to turn it off.
+Mitos reopens workspace files in buffer order and restores
+the split layout, focused pane, and each pane's cursor and scroll position.
+Splits use the current terminal size. Files that no longer exist are skipped,
+and their split space is reclaimed. Restored buffers read their contents from
+disk.
+
+Sessions are keyed by workspace root or by the starting directory when there
+is no workspace. Launches with explicit paths, piped input, or `--tutor`
+leave the saved session alone. If several instances use the same session, the
+last one to quit with workspace files supplies the saved state.
+
+With session restore enabled, each interactive editor also checkpoints its
+workspace layout while it runs. If Mitos exits unexpectedly, the next plain
+`ms` launch offers that checkpoint or the last saved session. These layout
+checkpoints contain file paths and pane positions.
+
+Run `ms --no-restore` to skip session restore for one launch and keep the
+saved workspace session available for later. This run also skips terminal
+resume checkpoints. Recent files and prompt history use their own settings.
+
+Terminals that support [OSC 7577](https://www.superlogical.com/rex/docs/build/program-resume),
+such as Rex, can also reopen an editor instance after the terminal restarts.
+Mitos checkpoints open files and panes while the terminal is running. Each
+instance has its own checkpoint and a normal editor quit removes it.
+
 | Key | Type / accepted values | Default | Description |
 | --- | --- | --- | --- |
 | `welcome-screen` | boolean | `true` | Show the welcome screen when Mitos starts without a file. |
+| `restore-session` | boolean | Detected workspaces | Restore the previous workspace session when Mitos starts without file arguments. |
+| `history` | table | See below | See [`[editor.history]`](#editorhistory). |
 | `shell` | array of strings | Unix: `["sh", "-c"]`; Windows: `["cmd", "/C"]` | Command prefix used to execute shell commands. |
 | `line-number` | `"absolute"` or `"relative"` | `"absolute"` | Line-number display mode. Relative numbers become absolute in insert mode and when the view is unfocused. |
 | `gutters` | array or table | `["diagnostics", "spacer", "line-numbers", "spacer", "diff"]` | Gutter layout and options. See [`[editor.gutters]`](#editorgutters). |
@@ -117,11 +174,13 @@ For common examples, see [Configure Mitos](./editor.md).
 | `idle-timeout` | milliseconds | `250` | Idle delay used by editor UI timers. |
 | `continue-comments` | boolean | `true` | Continue a line comment when Enter creates a new line inside it. |
 | `auto-info` | boolean | `true` | Display contextual information popups. |
+| `auto-info-delay` | milliseconds | `0` | Wait this long after a key prefix before showing its bindings. Applies when `auto-info` is enabled. Sticky keymaps and other contextual popups appear immediately. |
 | `icons` | boolean | `false` | Show UI icons. The glyphs require a Nerd Font. |
 | `border-style` | `"none"`, `"plain"`, `"rounded"`, `"double"`, `"thick"`, `"quadrant-inside"`, or `"quadrant-outside"` | `"rounded"` | Border glyphs for panels, popups, menus, and separators. Use `"none"` to hide borders. This preference stays the same when switching themes; colors come from the theme. |
 | `info` | table | `{ border-style = "inherit" }` | Contextual information popup appearance. See [`[editor.info]`](#editorinfo). |
 | `shell-output` | table | `{ border-style = "inherit" }` | Shell command output popup appearance. See [`[editor.shell-output]`](#editorshell-output). |
 | `picker` | table | See below | Shared picker appearance. See [`[editor.picker]`](#editorpicker). |
+| `splits` | table | See below | Pane sizing. See [`[editor.splits]`](#editorsplits). |
 | `file-picker` | table | See below | File-picker and global-search traversal. See [`[editor.file-picker]`](#editorfile-picker). |
 | `file-explorer` | table | See below | File-explorer traversal. See [`[editor.file-explorer]`](#editorfile-explorer). |
 | `buffer-picker` | table | See below | Initial selection in the buffer picker. See [`[editor.buffer-picker]`](#editorbuffer-picker). |
@@ -137,7 +196,6 @@ For common examples, see [Configure Mitos](./editor.md).
 | `soft-wrap` | table | See below | Soft wrapping. See [`[editor.soft-wrap]`](#editorsoft-wrap). |
 | `jump-label-alphabet` | string of unique characters | `"abcdefghijklmnopqrstuvwxyz"` | Alphabet used to generate two-character jump labels. Earlier characters are used first. |
 | `inline-blame` | table | See below | Git blame rendered at the end of buffer lines. See [`[editor.inline-blame]`](#editorinline-blame). |
-| `diff` | table | `engine = "line"` | Review comparison engine: `line`, `syntax`, or `auto`. See [syntax-aware review](./version-control.md#syntax-aware-review). |
 | `workspace-trust` | table | See below | Implicit workspace trust policy. See [`[editor.workspace-trust]`](#editorworkspace-trust). |
 | `bufferline` | table | See below | See [`[editor.bufferline]`](#editorbufferline). |
 | `clipboard` | table | See below | See [`[editor.clipboard]`](#editorclipboard). |
@@ -222,6 +280,8 @@ preference. `:get lsp.hover.border-style` reports the current value, and
 | --- | --- | --- | --- |
 | `padding` | integer | `5` | Minimum screen lines kept above and below the cursor when possible. |
 | `wheel-lines` | integer | `3` | Lines moved by one scroll-wheel step. |
+| `smooth` | boolean | `false` | Animate page scrolling, view alignment and LSP gotos.|
+| `animation-duration` | milliseconds | `180` | Duration of one smooth scroll animation. `0` jumps immediately. |
 
 ### `[editor.mouse]`
 
@@ -274,8 +334,25 @@ completion has its own [`[editor.completion.word]`](#editorcompletionword) table
 | Key | Type / accepted values | Default | Description |
 | --- | --- | --- | --- |
 | `on-save` | boolean | `true` | Format on save when the current language also enables `auto-format`. |
+| `on-type` | boolean | `false` | Ask the language server to format after its trigger characters are typed. Uses a single cursor. |
+
+### `[editor.history]`
+
+Use the existing prompt history keys to recall input from an earlier run.
+Search history retains whether a pattern was entered as literal text or as a
+regular expression. Both histories keep up to 64 entries.
+
+| Key | Type / accepted values | Default | Description |
+| --- | --- | --- | --- |
+| `search` | boolean | `true` | Remember accepted searches in the default search register. |
+| `commands` | boolean | `false` | Remember command lines, which can include shell commands or sensitive arguments. |
 
 ### `[editor.files]`
+
+Mitos remembers the last position in recently visited files. Open `:recent-files`
+(also available as `:oldfiles`) to find them again. A position supplied on the
+command line takes precedence. Set `history = false` under `[editor.files]`
+to turn off file history.
 
 | Key | Type / accepted values | Default | Description |
 | --- | --- | --- | --- |
@@ -284,6 +361,37 @@ completion has its own [`[editor.completion.word]`](#editorcompletionword) table
 | `watch` | table | See below | Native file watching, traversal, and Git refreshes. See [`[editor.files.watch]`](#editorfileswatch). |
 | `default-line-ending` | `"native"`, `"lf"`, `"crlf"`, `"ff"`, `"cr"`, or `"nel"` | `"native"` | Line ending for new documents. The last three values require the `unicode-lines` build feature. |
 | `editor-config` | boolean | `true` | Apply supported settings from `.editorconfig` files. |
+| `history` | boolean | `true` | Remember recent files and cursor positions across runs. |
+| `persistent-undo` | boolean | `false` | Keep committed undo and redo branches across runs after saving a file. |
+| `recover-unsaved` | boolean | Ask in detected workspaces | Keep local drafts of unsaved file edits for crash recovery. |
+
+Persistent undo reloads the history only if the file still matches the saved
+text. Undo files are kept in Mitos's state directory and can include deleted
+text. Mitos skips histories that exceed the size or revision limits.
+
+By default, Mitos asks once you edit a file in a detected workspace. You
+can allow recovery drafts for that workspace, skip this run, or remember a
+decision to disable drafts. Run `:recover-policy` to change this choice.
+The decision is separate from workspace trust. Disabling drafts also stops
+other open editors in that workspace from writing drafts. They clear their
+active drafts on the next checkpoint.
+
+Before launching Mitos, set `recover-unsaved = true` in your user configuration to allow drafts
+by default, including in standalone directories. A saved workspace
+decision still applies. Set `recover-unsaved = false` to turn draft
+recovery off for all workspaces.
+
+Mitos checkpoints unsaved workspace files every two seconds. It keeps up to
+32 drafts per editor instance, with up to 1 MiB of text per draft. Drafts
+are stored as plaintext in Mitos's state directory.
+
+After an unexpected exit, Mitos points out available drafts. Run `:recover`
+from the same workspace to list
+drafts. Select one to compare it with the file on disk. Press `r` to apply
+the draft to an editable buffer, `d` to discard the draft, or `Esc` to
+leave it for later. Use `:write` to save a recovered buffer to disk.
+Quitting normally, including with `:q!`, clears that editor's drafts.
+`ms --no-restore` skips draft recovery and leaves previous drafts available.
 
 Saving, autosave, reloads, and native watching are configured in the
 `save`, `auto-save`, `reload`, and `watch` subsections.
@@ -300,8 +408,14 @@ Saving, autosave, reloads, and native watching are configured in the
 | Key | Type / accepted values | Default | Description |
 | --- | --- | --- | --- |
 | `show` | `"never"`, `"always"`, or `"multiple"` | `"never"` | When to show open buffers at the top of the editor. |
+| `separator` | string | `""` | Text to display between visible tabs. Style it with `ui.bufferline.separator` in your theme. |
 
 The bufferline scrolls horizontally to keep the active buffer visible when the tabs exceed the window width.
+
+Use `:buffer-move-previous`, `:buffer-move-next`, `:buffer-move-start`, and
+`:buffer-move-end` to reorder the current buffer. This order also applies to
+`:buffer-next` and `:buffer-previous`, even when the bufferline is hidden.
+The buffer picker continues to sort by most recent use.
 
 ### `[editor.files.save]`
 
@@ -346,6 +460,7 @@ The `smart-tab` subsection controls syntax-aware Tab behavior.
 | --- | --- | --- | --- |
 | `enable` | boolean | `false` | Show the breadcrumb bar. |
 | `path` | `"full"`, `"file"`, or `"none"` | `"full"` | Include the full path, only the file name, or no path before symbols. |
+| `separator` | string | `" > "` | Text to display between path and symbol segments. Use `""` to hide the separator and `ui.breadcrumb.separator` to style it in your theme. |
 
 ### `[editor.clipboard.provider]`
 
@@ -399,8 +514,8 @@ single statusline at the bottom of the editor for the focused view.
 | Key | Type | Default |
 | --- | --- | --- |
 | `global` | boolean | `false` |
-| `left` | array of element names | `["mode", "spinner", "debug-session", "branch", "file-name", "read-only-indicator", "file-modification-indicator"]` |
-| `right` | array of element names | `["diagnostics", "selections", "register", "search-position", "position", "file-encoding"]` |
+| `left` | array of element names | `["mode", "activity", "file-name", "read-only-indicator", "file-modification-indicator", "branch", "debug-session"]` |
+| `right` | array of element names | `["diagnostics", "selections", "register", "search-position", "spinner", "file-type", "position", "file-encoding"]` |
 | `separator` | string | `"│"` |
 | `mode.color` | boolean | `false` |
 | `mode.normal` | string | `"NOR"` |
@@ -409,14 +524,30 @@ single statusline at the bottom of the editor for the focused view.
 | `diagnostics` | severity array | `["warning", "error"]` |
 | `workspace-diagnostics` | severity array | `["warning", "error"]` |
 
+Add `"separator"` to the `left` or `right` list to place a separator. Style it
+with `ui.statusline.separator` in your theme.
+
+When space is limited, the statusline hides the file type first, shortens paths,
+branch names, and debug details, then hides optional fields. It keeps the mode,
+filename, read-only and modified indicators, and cursor position when space allows.
+
+Diagnostics describe the current file by default. To show counts across files,
+replace `"diagnostics"` with `"workspace-diagnostics"` in `right`. This can be useful
+with `global = true`; counts reflect the diagnostics currently reported to Mitos.
+
+The `activity` element shows when a command is taking a while, with a label such
+as `Opening`, `Writing`, or `Formatting`. It is hidden while idle. The separate `spinner`
+element shows language-server progress, such as indexing.
+
 Available statusline elements:
 
 | Key    | Description |
 | ------ | ----------- |
 | `mode` | The current editor mode (`mode.normal`/`mode.insert`/`mode.select`) |
 | `spinner` | A progress spinner indicating LSP activity |
+| `activity` | A spinner and label while a user command is running |
 | `branch` | The current branch name or detached commit hash of the opened workspace |
-| `file-name` | The path/name of the opened file |
+| `file-name` | The opened file's path relative to the editor workspace; external paths use `~` for the home directory when possible |
 | `file-absolute-path` | The absolute path/name of the opened file |
 | `file-base-name` | The basename of the opened file |
 | `current-working-directory` | The current working directory  |
@@ -427,9 +558,9 @@ Available statusline elements:
 | `read-only-indicator` | An indicator that shows `[readonly]` when a file cannot be written |
 | `total-line-numbers` | The total line numbers of the opened file |
 | `file-type` | The type of the opened file |
-| `diagnostics` | The number of warnings and/or errors |
-| `workspace-diagnostics` | The number of warnings and/or errors on workspace |
-| `selections` | The main selection index out of the number of active selections |
+| `diagnostics` | The number of warnings and/or errors in the current file |
+| `workspace-diagnostics` | The number of warnings and/or errors reported across files |
+| `selections` | The main selection index and selection count, shown only with multiple selections |
 | `search-position` | Last search match position and count, such as `[3/12]`; counts above the limit use `>N`, and unavailable counts use `?` |
 | `primary-selection-length` | The number of characters currently in the main selection |
 | `position` | The cursor position |
@@ -440,6 +571,8 @@ Available statusline elements:
 | `code-action-hint` | Indicator for when code actions are available |
 | `debug-session` | Selected debugging session, its state, and total session count; hidden when no session exists |
 
+Mitos also reports command activity via OSC 9;4 in supported terminals,
+including Kitty and Ghostty.
 
 ### `[editor.debugger]`
 
@@ -461,9 +594,11 @@ Available statusline elements:
 | `signature-help.border-style` | border style or `"inherit"` | `"inherit"` | Signature help popup borders and documentation separators. See [popup borders](#popup-borders). |
 | `inlay-hints.enable` | boolean | `false` | Render inlay hints. The server may also require configuration. |
 | `document-highlight.auto-trigger` | boolean | `true` | Highlight references to the symbol at the cursor. |
+| `linked-editing` | boolean | `true` | Automatically edit linked names together, such as opening and closing tags. Requires server support. |
 | `inlay-hints.length-limit` | non-zero integer or unset | Unset | Truncate displayed inlay hints to this length. |
 | `color-swatches.enable` | boolean | `true` | Render swatches beside document colors. |
 | `code-actions.border-style` | border style or `"inherit"` | `"inherit"` | Code action menu borders. See [popup borders](#popup-borders). |
+| `semantic-tokens.enable` | boolean | `true` | Refine syntax colors with language-server symbol kinds and traits. See [semantic highlighting](./themes.md#semantic-highlighting). |
 | `code-lenses.enable` | boolean | `true` | Show code lens labels, such as run or test actions, beside code. Use `Space l` for the commands on the current line. |
 | `code-lenses.border-style` | border style or `"inherit"` | `"inherit"` | Code lens command menu borders. See [popup borders](#popup-borders). |
 | `completion.snippets` | boolean | `true` | Advertise and insert LSP snippet completions. A server restart is required after changing it. |
@@ -571,6 +706,29 @@ git-global = true
 max-depth = 10
 ```
 
+### `[editor.splits]`
+
+| Key | Type / accepted values | Default | Description |
+| --- | --- | --- | --- |
+| `strategy` | `"equal-siblings"` or `"balanced"` | `"equal-siblings"` | How split pane sizes are balanced. |
+
+`equal-siblings` shares space equally between adjacent panes or groups of panes.
+Individual panes within a group can remain smaller than their neighbors.
+
+`balanced` keeps neighboring panes at equal widths or heights as you split,
+close, resize, or rearrange them. For example, closing a pane in a row of four
+leaves three equal-width columns. Two stacked panes beside a full-height pane
+keep two equal-width columns. Sizes may differ slightly to fit whole terminal
+cells and separators. Changing the strategy keeps the pane arrangement and focus.
+
+```toml
+[editor.splits]
+strategy = "balanced"
+```
+
+Use `:set splits.strategy balanced` to apply it immediately to existing panes.
+Use `:set splits.strategy equal-siblings` to return to the default sizing.
+
 ### `[editor.picker]`
 
 | Key | Type / accepted values | Default | Description |
@@ -660,6 +818,7 @@ enable delayed saving.
 | `smart-case` | boolean | `true` | Search case-insensitively unless the pattern contains an uppercase character. |
 | `wrap-around` | boolean | `true` | Continue at the other end of the document after the last match or change. |
 | `max-matches` | nonnegative integer or `"none"` | `100` | Limit the search-position counting scan; both the match index and total may be capped. `"none"` removes the match limit, while the time budget still applies. |
+| `highlight` | `"preview"`, `"persistent"`, or `"off"` | `"preview"` | Highlight other matches only while typing in the search prompt, while typing and after confirming the search, or never. |
 
 ### `[editor.rulers]`
 
@@ -762,7 +921,7 @@ breakpoints; the code-action gutter indicates available actions.
 | `show` | string | `"never"` | Display blame on `"cursor-line"`, `"all-lines"`, or hide it with `"never"`. |
 | `format` | string | `"{author}, {time-ago} • {title} • {commit}"` | Blame message format. See [inline blame formatting](./version-control.md#format). |
 
-Press `Space B` to toggle inline blame off and on, preserving your choice of `"all-lines"` or `"cursor-line"`. If you have not chosen a display mode, turning it on uses `"cursor-line"`. Blank lines and lines with uncommitted changes do not show inline blame.
+Press `Space g t` to toggle inline blame off and on, preserving your choice of `"all-lines"` or `"cursor-line"`. If you have not chosen a display mode, turning it on uses `"cursor-line"`. Blank lines and lines with uncommitted changes do not show inline blame.
 
 ### `[editor.diagnostics.inline]`
 
@@ -906,7 +1065,6 @@ applies to `config.toml` for now.
 | `formatter` | table; unset | External formatter. `command` is required; `args` defaults to `[]`. |
 | `path-completion` | boolean; inherits editor | Override `editor.completion.path.enable`. |
 | `spelling` | table; inherits editor | `languages` and `min-word-length` replace global values; `words` and `ignore-regexes` extend them. See [spell checking](./spell-checking.md). |
-| `diff-engine` | `line`, `syntax`, or `auto`; inherits editor | Overrides `editor.diff.engine` for review views. See [syntax-aware review](./version-control.md#syntax-aware-review). |
 | `word-completion` | table; inherits editor | Override `enable` and/or `trigger-length` from `editor.completion.word`. |
 | `diagnostic-severity` | `"hint"`, `"info"`, `"warning"`, or `"error"`; `"hint"` | Minimum accepted diagnostic severity. |
 | `grammar` | string; defaults to `name` | Tree-sitter grammar name. |

@@ -10,21 +10,19 @@ where
     B::Error: std::error::Error + Send + Sync + 'static,
 {
     pub async fn handle_idle_timeout(&mut self) {
+        if let Some(access) = &self.interaction.draft_access {
+            if self.compositor.layer_count() == 1
+                && let Some(prompt) = access.offer(&self.editor)
+            {
+                self.compositor.push(Box::new(prompt));
+                self.request_redraw();
+                return;
+            }
+            access.hint(&mut self.jobs);
+        }
         let config = self.config.load();
-        let mut cx = crate::compositor::Context {
-            config: crate::config::Context {
-                current: &config,
-                updates: &self.config_updates.0,
-            },
-            editor: &mut self.editor,
-            interaction: &mut self.interaction,
-            jobs: &mut self.jobs,
-            scroll: None,
-            image_picker: self.image_picker.as_ref(),
-            is_cursor_owner: false,
-        };
-        let should_render = self.compositor.handle_event(&Event::IdleTimeout, &mut cx);
-        if should_render {
+        let (compositor, mut cx) = self.compositor_with_context(&config);
+        if compositor.handle_event(&Event::IdleTimeout, &mut cx) {
             self.request_redraw();
         }
     }
@@ -99,6 +97,13 @@ where
                     request,
                 );
             }
+            EditorEvent::WorkspaceEditConfirmation(request) => {
+                crate::handlers::workspace_edit::prompt(
+                    &mut self.editor,
+                    &mut self.compositor,
+                    request,
+                );
+            }
             EditorEvent::ReloadConfirmation(request) => {
                 crate::handlers::auto_reload::prompt_reload_modified(&mut self.compositor, request);
             }
@@ -110,7 +115,12 @@ where
                 );
             }
             EditorEvent::Navigation(update) => {
-                crate::handlers::navigation::show(&mut self.editor, &mut self.compositor, update);
+                crate::handlers::navigation::show(
+                    &mut self.editor,
+                    &mut self.compositor,
+                    &mut self.jobs,
+                    update,
+                );
             }
             EditorEvent::Hover(update) => {
                 crate::handlers::hover::show(&mut self.editor, &mut self.compositor, update);
@@ -156,38 +166,12 @@ where
     }
 
     pub async fn handle_terminal_events(&mut self, event: std::io::Result<TerminalEvent>) {
+        self.jobs.smooth_scroll.finish(&mut self.editor);
         #[cfg(not(windows))]
         use termina::escape::csi;
 
         let mut should_redraw = self.apply_pending_config_updates();
-        let config = self.config.load();
-        let mut cx = crate::compositor::Context {
-            config: crate::config::Context {
-                current: &config,
-                updates: &self.config_updates.0,
-            },
-            editor: &mut self.editor,
-            interaction: &mut self.interaction,
-            jobs: &mut self.jobs,
-            scroll: None,
-            image_picker: self.image_picker.as_ref(),
-            is_cursor_owner: false,
-        };
-        // Handle key events
         should_redraw |= match event.unwrap() {
-            #[cfg(not(windows))]
-            termina::Event::WindowResized(termina::WindowSize { rows, cols, .. }) => {
-                self.terminal
-                    .resize(Rect::new(0, 0, cols, rows))
-                    .expect("Unable to resize terminal");
-
-                let area = Rect::from(self.terminal.size().expect("failed to read terminal size"));
-
-                self.compositor.resize(area);
-
-                self.compositor
-                    .handle_event(&Event::Resize(cols, rows), &mut cx)
-            }
             #[cfg(not(windows))]
             // Ignore keyboard release events.
             termina::Event::Key(termina::event::KeyEvent {
@@ -219,19 +203,6 @@ where
                 }
             }
             #[cfg(windows)]
-            TerminalEvent::Resize(width, height) => {
-                self.terminal
-                    .resize(Rect::new(0, 0, width, height))
-                    .expect("Unable to resize terminal");
-
-                let area = Rect::from(self.terminal.size().expect("failed to read terminal size"));
-
-                self.compositor.resize(area);
-
-                self.compositor
-                    .handle_event(&Event::Resize(width, height), &mut cx)
-            }
-            #[cfg(windows)]
             // Ignore keyboard release events.
             crossterm::event::Event::Key(crossterm::event::KeyEvent {
                 kind: crossterm::event::KeyEventKind::Release,
@@ -239,14 +210,27 @@ where
             }) => false,
             #[cfg(not(windows))]
             event if event.is_escape() => false,
-            event => self
-                .compositor
-                .handle_event(&tui::backend::native::adapt(event), &mut cx),
+            event => {
+                let event = tui::backend::native::adapt(event);
+                if let Event::Resize(width, height) = event {
+                    self.terminal
+                        .resize(Rect::new(0, 0, width, height))
+                        .expect("Unable to resize terminal");
+                    let area =
+                        Rect::from(self.terminal.size().expect("failed to read terminal size"));
+                    self.compositor.resize(area);
+                }
+                let config = self.config.load();
+                let (compositor, mut cx) = self.compositor_with_context(&config);
+                compositor.handle_event(&event, &mut cx)
+            }
         };
 
         should_redraw |= self.apply_pending_config_updates();
         if should_redraw && !self.editor.should_close() {
             self.request_frame();
         }
+
+        self.jobs.smooth_scroll.shown = None;
     }
 }

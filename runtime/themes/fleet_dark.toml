@@ -6,10 +6,22 @@
 # @matoous
 # @kirawi
 
+# Source annotations and picker matches can be styled independently.
+# Interface and readonly symbol styles.
+"ui.welcome.heading" = "Lime"
+"ui.welcome.command" = "Violet"
+"variable.readonly" = "Violet"
+"variable.other.member.readonly" = "Violet"
+
+"ui.picker.match" = "Lime"
+"comment.error" = "#FF5269"
+"comment.warning" = "#FACb66"
+"comment.info" = "#A366C4"
+"comment.hint" = "Gray 80"
+
 "attribute" = "Lime"
 
 "type" = "Blue"
-"type.return" = "Blue Light"
 "type.parameter" = "Blue Light"
 "constructor" = "Yellow"
 
@@ -65,6 +77,7 @@
 "diff.delta" = "Blue 80"
 
 # ui specific
+"ui.link" = { modifiers = ["underlined"] }
 "ui.background" = { bg = "Gray 10" } # .separator
 "ui.statusline" = { fg = "Gray 120", bg = "Gray 20" } # .inactive / .normal / .insert / .select
 "ui.statusline.normal" = { fg = "Gray 120", bg = "Gray 20" }

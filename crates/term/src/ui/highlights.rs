@@ -2,6 +2,7 @@
 //! Inputs describe the document and viewport; no editor component or compositor is required.
 
 use editor_config::{BlockCursorRendering, CursorConfig};
+use editor_core::highlight::Highlight;
 use editor_core::{
     graphemes::{next_grapheme_boundary, prev_grapheme_boundary},
     highlight::OverlayHighlights,
@@ -9,17 +10,17 @@ use editor_core::{
 use language::syntax;
 use std::ops;
 use theme::Theme;
-use view::{document::Mode, graphics::CursorKind, Document, View};
+use view::document::PresentedDocument;
+use view::{document::Mode, graphics::CursorKind, View};
 
 /// Resolve styles only for visible source ranges. Starting a fresh highlighter
 /// after each fold restores enclosing syntax scopes without visiting its body.
 pub(crate) fn document_syntax_styles<'a>(
-    doc: &'a Document,
-    layout: &view::view::ViewLayout,
+    doc: PresentedDocument<'a>,
+    ranges: &'a [ops::Range<usize>],
     theme: &'a Theme,
 ) -> impl Iterator<Item = (usize, theme::Style)> + 'a {
-    let ranges = layout.visible_byte_ranges();
-    ranges.into_iter().flat_map(move |range| {
+    ranges.iter().flat_map(move |range| {
         let highlighter = doc.syntax().map(|syntax| {
             syntax.highlighter(
                 doc.text().slice(..),
@@ -31,45 +32,131 @@ pub(crate) fn document_syntax_styles<'a>(
         let end = doc.text().byte_to_char_idx(range.end);
         // Captured nodes can extend beyond the queried range. Clamp starts and
         // stop at its end so concatenated segments remain monotonically ordered.
-        std::iter::once((start, theme.get("ui.text"))).chain(
-            syntax_styles(doc.text().slice(..), highlighter, theme)
-                .map(move |(pos, style)| (pos.max(start), style))
-                .take_while(move |(pos, _)| *pos < end),
-        )
+        let syntax = std::iter::once((start, theme.get("ui.text"), None)).chain(
+            classified_syntax_styles(doc.text().slice(..), highlighter, theme)
+                .map(move |(pos, style, scope)| (pos.max(start), style, scope))
+                .take_while(move |(pos, _, _)| *pos < end),
+        );
+        let tokens = doc.semantic_tokens();
+        let first = tokens.partition_point(|token| token.range.end <= start);
+        let semantic = tokens[first..]
+            .iter()
+            .take_while(move |token| token.range.start < end)
+            .map(|token| {
+                (
+                    token.range.start.max(start)..token.range.end.min(end),
+                    token.scope.as_str(),
+                )
+            })
+            .collect::<Vec<_>>();
+        merge_semantic_styles(syntax, semantic, theme)
     })
 }
 
-pub(crate) fn overlay_highlights(layout: &view::view::ViewLayout) -> OverlayHighlights {
-    let range = layout.visible_byte_range();
+/// Merge semantic refinements into syntax events before selection, search and
+/// diagnostic overlays. At token ends the exact underlying syntax is restored.
+fn merge_semantic_styles<'a>(
+    syntax: impl Iterator<Item = (usize, theme::Style, Option<Highlight>)> + 'a,
+    semantic: Vec<(ops::Range<usize>, &'a str)>,
+    theme: &'a Theme,
+) -> impl Iterator<Item = (usize, theme::Style)> + 'a {
+    let mut syntax = syntax.peekable();
+    let mut semantic = semantic
+        .into_iter()
+        .flat_map(|(range, scope)| [(range.start, Some(scope)), (range.end, None)])
+        .peekable();
+    let mut syntax_style = theme::Style::default();
+    let mut syntax_scope = None;
+    let mut semantic_scope = None;
+    let mut resolved = std::collections::HashMap::new();
+    std::iter::from_fn(move || {
+        let pos = match (syntax.peek(), semantic.peek()) {
+            (Some((a, _, _)), Some((b, _))) => (*a).min(*b),
+            (Some((a, _, _)), None) => *a,
+            (None, Some((b, _))) => *b,
+            (None, None) => return None,
+        };
+        while syntax.peek().is_some_and(|(offset, _, _)| *offset == pos) {
+            let (_, style, scope) = syntax.next().unwrap();
+            syntax_style = style;
+            syntax_scope = scope;
+        }
+        while semantic.peek().is_some_and(|(offset, _)| *offset == pos) {
+            semantic_scope = semantic.next().unwrap().1;
+        }
+        let refinement = semantic_scope
+            .map(|semantic| {
+                *resolved.entry((syntax_scope, semantic)).or_insert_with(|| {
+                    let scope =
+                        theme::scopes::refine(syntax_scope.map(|id| theme.scope(id)), semantic);
+                    theme.get(&scope)
+                })
+            })
+            .unwrap_or_default();
+        Some((pos, syntax_style.patch(refinement)))
+    })
+}
+
+pub(crate) fn overlay_highlights(
+    layout: &view::view::ViewLayout,
+    ranges: &[ops::Range<usize>],
+) -> OverlayHighlights {
+    let range =
+        ranges.first().map_or(0, |range| range.start)..ranges.last().map_or(0, |range| range.end);
     layout.annotations.collect_overlay_highlights(
         layout.text.byte_to_char_idx(range.start)..layout.text.byte_to_char_idx(range.end),
     )
 }
 
-pub(crate) fn rainbow_highlights(
-    doc: &Document,
+/// Search the visible source ranges without traversing folded text or the rest of a large buffer.
+pub(crate) fn search_highlights(
+    query: &view::features::buffer_search::Query,
     layout: &view::view::ViewLayout,
+    visible: &[ops::Range<usize>],
+    theme: &Theme,
+) -> Option<OverlayHighlights> {
+    use stdx::rope::RopeSliceExt as _;
+    let highlight = theme
+        .find_highlight_exact("ui.cursor.match")
+        .or_else(|| theme.find_highlight_exact("ui.selection"))?;
+    let ranges = visible
+        .iter()
+        .flat_map(|range| {
+            query
+                .regex()
+                .find_iter(layout.text.regex_input_at_bytes(range.clone()))
+                .filter(|matched| !matched.is_empty())
+                .map(|matched| {
+                    layout.text.byte_to_char_idx(matched.start())
+                        ..layout.text.byte_to_char_idx(matched.end())
+                })
+        })
+        .collect();
+    Some(OverlayHighlights::Homogeneous { highlight, ranges })
+}
+
+pub(crate) fn rainbow_highlights(
+    doc: PresentedDocument<'_>,
+    ranges: &[ops::Range<usize>],
     theme: &Theme,
 ) -> Option<OverlayHighlights> {
     let syntax = doc.syntax()?;
     let text = doc.text().slice(..);
-    let visible_range = layout.visible_byte_range();
-    let start = syntax::child_for_byte_range(
-        &syntax.tree().root_node(),
-        visible_range.start as u32..visible_range.end as u32,
+    Some(
+        syntax.rainbow_highlights(
+            text,
+            theme.rainbow_length(),
+            doc.syntax_loader(),
+            ranges
+                .iter()
+                .map(|range| range.start as u32..range.end as u32),
+        ),
     )
-    .map_or(visible_range.start as u32, |node| node.start_byte());
-    Some(syntax.rainbow_highlights(
-        text,
-        theme.rainbow_length(),
-        doc.syntax_loader(),
-        start..visible_range.end as u32,
-    ))
 }
 
 /// Get highlight spans for document diagnostics
 pub(crate) fn diagnostic_highlights(
-    doc: &Document,
+    doc: PresentedDocument<'_>,
     theme: &Theme,
     overlay_highlights: &mut Vec<OverlayHighlights>,
 ) {
@@ -211,7 +298,7 @@ pub(crate) fn diagnostic_highlights(
 }
 
 pub(crate) fn document_highlights(
-    doc: &Document,
+    doc: PresentedDocument<'_>,
     view: &View,
     theme: &Theme,
 ) -> Option<OverlayHighlights> {
@@ -220,10 +307,7 @@ pub(crate) fn document_highlights(
         return None;
     }
 
-    let highlight = theme
-        .find_highlight_exact("ui.highlight")
-        .or_else(|| theme.find_highlight_exact("ui.selection"))
-        .or_else(|| theme.find_highlight_exact("ui.cursor"))?;
+    let highlight = theme.find_highlight_exact("ui.highlight.symbol")?;
 
     Some(OverlayHighlights::Homogeneous {
         highlight,
@@ -231,10 +315,11 @@ pub(crate) fn document_highlights(
     })
 }
 
-pub(crate) fn document_link_highlights(doc: &Document, theme: &Theme) -> Option<OverlayHighlights> {
-    let highlight = theme
-        .find_highlight_exact("markup.link.url")
-        .or_else(|| theme.find_highlight_exact("markup.link"))?;
+pub(crate) fn document_link_highlights(
+    doc: PresentedDocument<'_>,
+    theme: &Theme,
+) -> Option<OverlayHighlights> {
+    let highlight = theme.find_highlight_exact("ui.link")?;
 
     if doc.document_links().is_empty() {
         return None;
@@ -264,7 +349,7 @@ pub(crate) fn document_link_highlights(doc: &Document, theme: &Theme) -> Option<
 /// Get highlight spans for selections in a document view.
 pub(crate) fn selection_highlights(
     mode: Mode,
-    doc: &Document,
+    doc: PresentedDocument<'_>,
     view: &View,
     theme: &Theme,
     cursor_config: &CursorConfig,
@@ -374,7 +459,7 @@ pub(crate) fn selection_highlights(
 /// Render brace match, etc (meant for the focused view only)
 pub(crate) fn matching_bracket_highlight(
     view: &View,
-    doc: &Document,
+    doc: PresentedDocument<'_>,
     theme: &Theme,
 ) -> Option<OverlayHighlights> {
     // Highlight matching braces
@@ -386,12 +471,20 @@ pub(crate) fn matching_bracket_highlight(
     Some(OverlayHighlights::single(highlight, pos..pos + 1))
 }
 
-pub(crate) fn tabstop_highlights(doc: &Document, theme: &Theme) -> Option<OverlayHighlights> {
+pub(crate) fn tabstop_highlights(
+    doc: PresentedDocument<'_>,
+    theme: &Theme,
+) -> Option<OverlayHighlights> {
     let snippet = doc.active_snippet()?;
     let highlight = theme.find_highlight_exact("tabstop")?;
     let mut ranges = Vec::new();
     for tabstop in snippet.tabstops() {
-        ranges.extend(tabstop.ranges.iter().map(|range| range.start..range.end));
+        ranges.extend(
+            tabstop
+                .ranges
+                .iter()
+                .map(|entry| entry.range.start..entry.range.end),
+        );
     }
     Some(OverlayHighlights::Homogeneous { highlight, ranges })
 }
@@ -416,17 +509,18 @@ pub(super) fn primary_native_cursor_kind(
 
 /// Resolve syntax and overlay events into contiguous UTF-8 byte ranges.
 /// Callers convert offsets only when crossing into document character coordinates.
-pub(crate) fn styled_spans(
+fn classified_spans(
     mut syntax: Option<syntax::Highlighter<'_>>,
     overlays: impl IntoIterator<Item = OverlayHighlights>,
     theme: &Theme,
     base: theme::Style,
     len: usize,
-) -> impl Iterator<Item = (ops::Range<usize>, theme::Style)> {
+) -> impl Iterator<Item = (ops::Range<usize>, theme::Style, Option<Highlight>)> {
     use editor_core::highlight::{HighlightEvent, OverlayHighlighter};
 
     let mut overlays = OverlayHighlighter::new(overlays);
     let mut syntax_style = base;
+    let mut syntax_scope = None;
     let mut overlay_style = theme::Style::default();
     let mut position = 0;
     std::iter::from_fn(move || {
@@ -437,25 +531,23 @@ pub(crate) fn styled_spans(
             while syntax.next_event_offset() as usize <= position {
                 let (event, highlights) = syntax.advance();
                 let previous = if event == HighlightEvent::Refresh {
+                    syntax_scope = None;
                     base
                 } else {
                     syntax_style
                 };
                 syntax_style = highlights.fold(previous, |style, highlight| {
+                    syntax_scope = Some(highlight);
                     style.patch(theme.highlight(highlight))
                 });
             }
         }
         while overlays.next_event_offset() <= position {
-            let (event, highlights) = overlays.advance();
-            let previous = if event == HighlightEvent::Refresh {
-                theme::Style::default()
-            } else {
-                overlay_style
-            };
-            overlay_style = highlights.fold(previous, |style, highlight| {
-                style.patch(theme.highlight(highlight))
-            });
+            overlay_style = overlays
+                .advance()
+                .fold(theme::Style::default(), |style, highlight| {
+                    style.patch(theme.highlight(highlight))
+                });
         }
         let end = syntax
             .as_ref()
@@ -465,8 +557,35 @@ pub(crate) fn styled_spans(
         debug_assert!(end > position, "highlight events must advance");
         let range = position..end;
         position = end;
-        Some((range, syntax_style.patch(overlay_style)))
+        Some((range, syntax_style.patch(overlay_style), syntax_scope))
     })
+}
+
+pub(crate) fn styled_spans(
+    syntax: Option<syntax::Highlighter<'_>>,
+    overlays: impl IntoIterator<Item = OverlayHighlights>,
+    theme: &Theme,
+    base: theme::Style,
+    len: usize,
+) -> impl Iterator<Item = (ops::Range<usize>, theme::Style)> {
+    classified_spans(syntax, overlays, theme, base, len).map(|(range, style, _)| (range, style))
+}
+
+fn classified_syntax_styles(
+    text: editor_core::RopeSlice<'_>,
+    highlighter: Option<syntax::Highlighter<'_>>,
+    theme: &Theme,
+) -> impl Iterator<Item = (usize, theme::Style, Option<Highlight>)> {
+    use stdx::rope::RopeSliceExt;
+    classified_spans(highlighter, [], theme, theme.get("ui.text"), text.len()).map(
+        move |(range, style, scope)| {
+            (
+                text.byte_to_char_idx(text.ceil_char_boundary(range.start)),
+                style,
+                scope,
+            )
+        },
+    )
 }
 
 /// Adapt resolved byte spans to the character positions consumed by the renderer.
@@ -491,6 +610,259 @@ mod tests {
     use super::*;
     use BlockCursorRendering::{Native, Software};
     use CursorKind::{Bar, Block, Underline};
+
+    #[tokio::test]
+    async fn symbol_highlights_keep_partial_selections_visible_in_reported_themes() {
+        use std::sync::Arc;
+
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime");
+        let loader = theme::Loader::new(loader::theme::Resources::new(vec![root]));
+        for name in [
+            "onelight",
+            "acme",
+            "ayu_light",
+            "adwaita-dark",
+            "default",
+            "base16_default_light",
+            "akari-dawn",
+            "modus_operandi",
+            "modus_vivendi_tinted",
+            "catppuccin_mocha",
+            "catppuccin_latte",
+            "kanagawa",
+            "ayu_dark",
+            "ayu_mirage",
+        ] {
+            let theme = loader.load(name).unwrap();
+            let mut doc = view::Document::from(
+                editor_core::Rope::from("aaaaaaaa = 1\naaaaaaaa = 2\naaaaaaaa = 3\n"),
+                None,
+                Arc::new(arc_swap::ArcSwap::from_pointee(
+                    editor_config::Config::default(),
+                )),
+                Arc::new(language::syntax::Loader::default()),
+            );
+            let view = View::new(doc.id(), Default::default(), Default::default());
+            doc.ensure_view_init(view.id);
+            doc.set_document_highlights(view.id, vec![0..8, 13..21, 26..34]);
+            doc.set_selection(
+                view.id,
+                editor_core::Selection::new(
+                    vec![
+                        editor_core::Range::new(14, 18),
+                        editor_core::Range::new(27, 31),
+                    ]
+                    .into(),
+                    0,
+                ),
+            );
+            let base = theme.get("ui.background").patch(theme.get("ui.text"));
+            let references = document_highlights((&doc).into(), &view, &theme).unwrap();
+            let selection = selection_highlights(
+                Mode::Select,
+                (&doc).into(),
+                &view,
+                &theme,
+                &CursorConfig::default(),
+                true,
+                true,
+            );
+            let spans: Vec<_> = styled_spans(
+                None,
+                [references, selection],
+                &theme,
+                base,
+                doc.text().len_chars(),
+            )
+            .collect();
+            let style_at = |pos| {
+                spans
+                    .iter()
+                    .find(|(range, _)| range.contains(&pos))
+                    .unwrap()
+                    .1
+            };
+            assert_ne!(
+                style_at(13),
+                style_at(15),
+                "{name}: selection must be visible"
+            );
+            assert_eq!(
+                style_at(13),
+                base.patch(theme.get("ui.highlight.symbol")),
+                "{name}: reference highlights must preserve source colors"
+            );
+            assert_eq!(style_at(13), style_at(0));
+            assert_eq!(style_at(13), style_at(26));
+            assert_ne!(style_at(26), style_at(28), "{name}: secondary selection");
+            assert_eq!(style_at(13).fg, base.fg, "{name}: syntax foreground");
+            assert_eq!(style_at(8), base);
+        }
+    }
+
+    #[test]
+    fn semantic_symbol_kinds_preserve_syntactic_call_roles() {
+        let theme = Theme::from(toml::Value::Table(toml::toml! {
+            "function" = "red"
+            "function.call" = "green"
+            "function.method" = "blue"
+            "function.method.call" = "yellow"
+            "*.deprecated" = { modifiers = ["crossed_out"] }
+        }));
+        let call = theme.find_highlight_exact("function.method.call").unwrap();
+        let events: Vec<_> = merge_semantic_styles(
+            [(0, theme.highlight(call), Some(call))].into_iter(),
+            vec![(0..3, "function.method.deprecated"), (3..6, "function")],
+            &theme,
+        )
+        .collect();
+        assert_eq!(events[0].1.fg, Some(theme::Color::Yellow));
+        assert!(events[0]
+            .1
+            .add_modifier
+            .contains(theme::Modifier::CROSSED_OUT));
+        // Semantic resolution corrects a package-qualified call from method to
+        // function, retaining the syntactically known invocation role.
+        assert_eq!(events[1].1.fg, Some(theme::Color::Green));
+    }
+
+    #[test]
+    fn semantic_refinements_restore_syntax_at_boundaries_and_keep_modifiers() {
+        let red = theme::Style::default().fg(theme::Color::Red);
+        let blue = theme::Style::default().fg(theme::Color::Blue);
+        let bold = theme::Style::default().add_modifier(theme::Modifier::BOLD);
+        let theme = Theme::from(toml::Value::Table(toml::toml! {
+            "function.definition" = { modifiers = ["bold"] }
+            "constant" = "red"
+        }));
+        let actual: Vec<_> = merge_semantic_styles(
+            [(0, red, None), (4, blue, None)].into_iter(),
+            vec![(2..6, "function.definition"), (6..8, "constant")],
+            &theme,
+        )
+        .collect();
+        assert_eq!(
+            actual,
+            vec![
+                (0, red),
+                (2, red.patch(bold)),
+                (4, blue.patch(bold)),
+                (6, red),
+                (8, blue)
+            ]
+        );
+    }
+
+    #[test]
+    fn link_overlays_preserve_syntax_colors_unless_explicitly_overridden() {
+        use ui_core::graphics::{StyleExt as _, UnderlineStyle};
+        for (link_style, expected) in [
+            (
+                toml::toml! { modifiers = ["underlined"] },
+                theme::Style::default()
+                    .fg(theme::Color::Red)
+                    .underline_style(UnderlineStyle::Line),
+            ),
+            (
+                toml::toml! { fg = "green" },
+                theme::Style::default().fg(theme::Color::Green),
+            ),
+            (
+                toml::Table::new(),
+                theme::Style::default().fg(theme::Color::Red),
+            ),
+        ] {
+            let mut values = toml::toml! {
+                "string" = "red"
+                "markup.link" = "blue"
+                "markup.link.url" = "blue"
+            };
+            values.insert("ui.link".into(), toml::Value::Table(link_style));
+            let theme = Theme::from(toml::Value::Table(values));
+            let link = theme.find_highlight_exact("ui.link").unwrap();
+            let syntax = theme.get("string");
+            let spans: Vec<_> = styled_spans(
+                None,
+                [OverlayHighlights::single(link, 1..4)],
+                &theme,
+                syntax,
+                5,
+            )
+            .collect();
+            assert_eq!(spans, [(0..1, syntax), (1..4, expected), (4..5, syntax)]);
+        }
+    }
+
+    #[test]
+    fn search_highlights_use_character_ranges_and_skip_empty_matches() {
+        let theme = Theme::from(toml::Value::Table(toml::toml! {
+            "ui.cursor.match" = { bg = "#ff0000" }
+        }));
+        let text = editor_core::Rope::from("é cat CAT\ncat\n");
+        let layout = view::view::ViewLayout {
+            text: text.slice(..),
+            viewport: view::graphics::Rect::new(0, 0, 40, 10),
+            offset: Default::default(),
+            format: Default::default(),
+            annotations: Default::default(),
+        };
+        let query = view::features::buffer_search::Query::new("cat", true, false).unwrap();
+        let Some(OverlayHighlights::Homogeneous { ranges, .. }) =
+            search_highlights(&query, &layout, &layout.visible_byte_ranges(), &theme)
+        else {
+            panic!("missing search overlay")
+        };
+        assert_eq!(ranges, vec![2..5, 6..9, 10..13]);
+        let query = view::features::buffer_search::Query::new("^", true, false).unwrap();
+        let Some(OverlayHighlights::Homogeneous { ranges, .. }) =
+            search_highlights(&query, &layout, &layout.visible_byte_ranges(), &theme)
+        else {
+            panic!("missing search overlay")
+        };
+        assert!(ranges.is_empty());
+    }
+
+    #[test]
+    fn search_highlights_keep_full_line_context_at_viewport_edges() {
+        use stdx::rope::RopeExt as _;
+        let theme = Theme::from(toml::Value::Table(toml::toml! {
+            "ui.cursor.match" = { bg = "#ff0000" }
+        }));
+        let text = editor_core::Rope::from("above\nleft cat right\ncat below\nafter\n");
+        let mut layout = view::view::ViewLayout {
+            text: text.slice(..),
+            viewport: view::graphics::Rect::new(0, 0, 3, 2),
+            offset: view::view::ViewPosition {
+                anchor: text.line_to_char_idx(1),
+                horizontal_offset: 5,
+                ..Default::default()
+            },
+            format: Default::default(),
+            annotations: Default::default(),
+        };
+        let ranges = |pattern| {
+            let query = view::features::buffer_search::Query::new(pattern, false, false).unwrap();
+            let Some(OverlayHighlights::Homogeneous { ranges, .. }) =
+                search_highlights(&query, &layout, &layout.visible_byte_ranges(), &theme)
+            else {
+                panic!("missing search overlay")
+            };
+            ranges
+        };
+        assert_eq!(ranges("cat"), vec![11..14, 21..24]);
+        assert_eq!(ranges("right\\ncat"), vec![15..24]);
+        assert!(ranges(r"\Aleft|right\z").is_empty());
+        // A match beginning above the searched viewport is deliberately excluded.
+        assert!(ranges("above\\nleft").is_empty());
+        layout.viewport.height = 1;
+        let query = view::features::buffer_search::Query::new("right\\ncat", false, false).unwrap();
+        let Some(OverlayHighlights::Homogeneous { ranges, .. }) =
+            search_highlights(&query, &layout, &layout.visible_byte_ranges(), &theme)
+        else {
+            panic!("missing search overlay")
+        };
+        assert!(ranges.is_empty());
+    }
 
     #[test]
     fn styled_spans_restore_outer_styles_at_shared_utf8_boundaries() {

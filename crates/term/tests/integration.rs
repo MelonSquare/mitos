@@ -21,6 +21,7 @@ mod test {
     mod auto_reload;
     mod auto_save;
     mod buffer_picker;
+    mod buffer_search_picker;
     mod code_action_hints;
     mod code_actions;
     mod code_lenses;
@@ -39,15 +40,19 @@ mod test {
     mod diagnostics;
     mod document_features;
     mod document_symbols;
+    mod editing_hooks;
     mod file_explorer;
     mod file_operations;
     mod folding;
     mod formatting;
     #[cfg(feature = "git")]
     mod git_diff;
+    mod goto_hover;
     mod inline_completion;
     mod language_features;
+    mod linked_editing;
     mod lsp_alternatives;
+    mod lsp_interactions;
     mod lsp_lifecycle;
     mod lsp_workspace;
     mod movement;
@@ -60,12 +65,16 @@ mod test {
     mod rename;
     mod rulers;
     mod selection_undo;
+    mod semantic_tokens;
     mod signature_help;
+    mod smooth_scroll;
     mod spelling;
     mod splits;
     mod startup;
     mod statusline;
+    mod structural_ranges;
     mod user_snippets;
+    mod workspace_confirmations;
     mod workspace_symbols;
     mod workspace_trust;
 }

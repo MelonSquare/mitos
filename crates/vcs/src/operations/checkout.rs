@@ -254,7 +254,7 @@ impl PreparedOperation {
             repo.index_path(),
             gix::lock::acquire::Fail::Immediately,
             None,
-            0,
+            repo.refs.shared_repository_permissions,
         )?;
         self.ensure_current()?;
         let fail = gix::lock::acquire::Fail::Immediately;
@@ -280,22 +280,27 @@ impl PreparedOperation {
             !changed.contains(path)
                 && path.rsplit(|byte| *byte == b'/').next() != Some(b".gitattributes")
         });
-        let mut options =
-            repo.checkout_options(gix::worktree::stack::state::attributes::Source::IdMapping)?;
-        options.destination_is_initially_empty = true;
-        let outcome = gix::worktree::state::checkout(
-            &mut target,
-            &prepared,
-            repo.objects.clone().into_arc()?,
-            &gix::progress::Discard,
-            &gix::progress::Discard,
-            &AtomicBool::new(false),
-            options,
-        )?;
-        ensure!(
-            outcome.errors.is_empty() && outcome.collisions.is_empty(),
-            "Checkout reported errors or path collisions"
-        );
+        // Removing every unchanged entry leaves path storage in the index. Gix
+        // cannot check out that empty entry list; refs and the index still need
+        // to be committed below when switching between identical trees.
+        if !target.entries().is_empty() {
+            let mut options =
+                repo.checkout_options(gix::worktree::stack::state::attributes::Source::IdMapping)?;
+            options.destination_is_initially_empty = true;
+            let outcome = gix::worktree::state::checkout(
+                &mut target,
+                &prepared,
+                repo.objects.clone().into_arc()?,
+                &gix::progress::Discard,
+                &gix::progress::Discard,
+                &AtomicBool::new(false),
+                options,
+            )?;
+            ensure!(
+                outcome.errors.is_empty() && outcome.collisions.is_empty(),
+                "Checkout reported errors or path collisions"
+            );
+        }
         for (path, expected) in &snapshots {
             ensure!(
                 &fingerprint(
@@ -363,7 +368,7 @@ impl PreparedOperation {
                 std::fs::create_dir_all(destination.parent().unwrap())?;
                 let source = prepared.join(&relative);
                 if std::fs::symlink_metadata(&source)?.is_symlink() {
-                    gix::fs::symlink::create(&std::fs::read_link(&source)?, &destination)?;
+                    gix_fs::symlink::create(&std::fs::read_link(&source)?, &destination)?;
                 } else {
                     let mut file = std::fs::OpenOptions::new()
                         .write(true)

@@ -8,6 +8,20 @@
 # because of some theming differences, it's not an exact copy of the original.
 
 ## User interface
+# Source annotations and picker matches can be styled independently.
+# Interface and readonly symbol styles.
+"ui.welcome.heading" = "peachRed"
+"ui.welcome.command" = "surimiOrange"
+"variable.readonly" = "surimiOrange"
+"variable.other.member.readonly" = "surimiOrange"
+
+"ui.picker.match" = "peachRed"
+"comment.error" = "samuraiRed"
+"comment.warning" = "roninYellow"
+"comment.info" = "dragonBlue"
+"comment.hint" = "waveAqua1"
+
+"ui.link" = { modifiers = ["underlined"] }
 "ui.selection" = { bg = "waveBlue2" }
 "ui.selection.primary" = { bg = "waveBlue2" }
 "ui.background" = { fg = "fujiWhite", bg = "sumiInk3" }
@@ -42,6 +56,8 @@
 "ui.cursor.primary" = { fg = "waveBlue1", bg = "fujiWhite" }
 "ui.cursor.match" = { fg = "waveRed", modifiers = ["bold"] }
 "ui.highlight" = { fg = "fujiWhite", bg = "waveBlue2" }
+# Upstream LspReferenceText uses the diff text background.
+"ui.highlight.symbol" = { bg = "winterYellow" }
 "ui.menu" = { fg = "fujiWhite", bg = "waveBlue1" }
 "ui.menu.selected" = { fg = "fujiWhite", bg = "waveBlue2", modifiers = ["bold"] }
 "ui.menu.scroll" = { fg = "oldWhite", bg = "waveBlue1" }

@@ -2,16 +2,23 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    num::NonZeroUsize,
     path::PathBuf,
 };
 
 use view::{graphics::Rect, info::Info, Editor};
 
 use crate::{
-    compositor::{Component, Context, Cursor, DrawContext, Event, EventResult},
-    keymap::component::{ComponentKeymaps, PickerAction, SidebarAction},
+    compositor::{Component, Context, Cursor, DeferredEvent, DrawContext, Event, EventResult},
+    keymap::{
+        component::{ComponentKeymaps, PickerAction, SidebarAction},
+        consume_count_key,
+    },
 };
-use ui_core::keymap::{Binding, Keymap, KeymapState, Lookup};
+use ui_core::{
+    input::KeyEvent,
+    keymap::{Binding, Keymap, KeymapState, Lookup},
+};
 
 use super::{editor::EditorView, layout::ApplicationLayout, FileExplorer};
 
@@ -28,33 +35,33 @@ pub(super) struct Sidebar {
     state: State,
     active_path: Option<PathBuf>,
     keys: KeymapState,
-    search: event::TaskController,
-    search_pending: bool,
+    pub(super) count: Option<NonZeroUsize>,
     pending_action: Option<PickerAction>,
     action_scheduled: bool,
-    pending_input: Vec<(Event, Vec<char>)>,
+    pub(super) width: Option<u16>,
+    pending_input: Vec<DeferredEvent>,
 }
 
 impl Sidebar {
     pub fn new(editor: &Editor) -> std::io::Result<Self> {
-        let picker = super::file_explorer::picker(workspace::find_workspace().0, editor, true)?
-            .embedded(|compositor, _| {
-                if let Some(sidebar) = compositor
-                    .find::<EditorView>()
-                    .and_then(|editor| editor.sidebar.as_mut())
-                {
-                    sidebar.focus_buffer();
-                }
-            });
+        let root = workspace::ResolvedWorkspace::current().into_root();
+        let picker = super::file_explorer::picker(root, editor, true)?.embedded(|compositor, _| {
+            if let Some(sidebar) = compositor
+                .find::<EditorView>()
+                .and_then(|editor| editor.sidebar.as_mut())
+            {
+                sidebar.focus_buffer();
+            }
+        });
         Ok(Self {
             picker,
             state: State::Navigating,
             active_path: None,
             keys: KeymapState::default(),
-            search: event::TaskController::new(),
-            search_pending: false,
+            count: None,
             pending_action: None,
             action_scheduled: false,
+            width: None,
             pending_input: Vec::new(),
         })
     }
@@ -90,6 +97,7 @@ impl Sidebar {
 
     fn reset_input(&mut self) {
         self.keys.clear();
+        self.count = None;
         self.picker.cancel_input();
         self.picker.set_title("File Explorer");
     }
@@ -108,14 +116,14 @@ impl Sidebar {
         if !self.visible() {
             return None;
         }
-        Self::reserve_space(layout)
+        Self::reserve_space(layout, self.width)
     }
 
-    fn reserve_space(layout: &mut ApplicationLayout) -> Option<Rect> {
+    fn reserve_space(layout: &mut ApplicationLayout, width: Option<u16>) -> Option<Rect> {
         if layout.editor.width < 45 || layout.editor.height < 4 {
             return None;
         }
-        let width = (layout.editor.width / 3).clamp(20, 36);
+        let width = Self::fitted_width(layout.editor.width, width, 0);
         let top = layout.bufferline.map_or(layout.editor.y, |rect| rect.y);
         let area = Rect::new(layout.editor.x, top, width, layout.editor.bottom() - top);
         layout.editor.x += width;
@@ -125,6 +133,17 @@ impl Sidebar {
             bufferline.width -= width;
         }
         Some(area)
+    }
+
+    pub(super) fn resize_width(&mut self, total: u16, delta: isize) {
+        self.width = Some(Self::fitted_width(total, self.width, delta));
+    }
+
+    fn fitted_width(total: u16, width: Option<u16>, delta: isize) -> u16 {
+        let max = total.saturating_sub(24).max(20) as isize;
+        let width = width.unwrap_or_else(|| (total / 3).clamp(20, 36)) as isize;
+        let visible_width = width.clamp(20, max);
+        visible_width.saturating_add(delta).clamp(20, max) as u16
     }
 
     fn keymap<'a>(&self, maps: &'a ComponentKeymaps) -> &'a Keymap<SidebarAction> {
@@ -138,14 +157,15 @@ impl Sidebar {
     pub fn infobox(&self, maps: &ComponentKeymaps) -> Option<Info> {
         let keys = self.keys.pending_map(self.keymap(maps))?;
         let mut body = BTreeMap::<String, BTreeSet<_>>::new();
-        for (&key, binding) in &keys.0 {
+        for (&key, binding) in &keys.bindings {
             let description = match binding {
-                Binding::Actions(actions) if !actions.is_empty() => actions
+                Binding::Action(action) => action.description().to_owned(),
+                Binding::Sequence(_, actions) if !actions.is_empty() => actions
                     .iter()
                     .map(|action| action.description())
                     .collect::<Vec<_>>()
                     .join("; "),
-                Binding::Keys(_) => "More keys".to_owned(),
+                Binding::Node(_) => "More keys".to_owned(),
                 _ => continue,
             };
             body.entry(description).or_default().insert(key);
@@ -164,63 +184,19 @@ impl Sidebar {
         self.keys.is_pending() || self.picker.has_pending_keys()
     }
 
-    pub fn has_pending_render(&self) -> bool {
-        self.search_pending || self.picker.has_pending_render()
+    pub(super) fn pending_keys(&self) -> &[KeyEvent] {
+        self.keys.pending()
     }
 
-    fn cancel_search(&mut self) {
-        self.search.cancel();
-        self.search_pending = false;
-        self.clear_pending_input();
+    pub fn has_pending_render(&self) -> bool {
+        // The picker can settle while its deferred input still needs to run.
+        self.action_scheduled || self.picker.has_pending_render()
     }
 
     fn clear_pending_input(&mut self) {
         self.pending_action = None;
         self.action_scheduled = false;
         self.pending_input.clear();
-    }
-
-    fn start_search(&mut self, cx: &mut Context) {
-        let data = self.picker.editor_data();
-        let root = data.root.clone();
-        let index = data.tree.as_ref().unwrap().index.clone();
-        let config = cx.editor.config().file_explorer.clone();
-        let revision = cx.editor.file_operation_revision();
-        let load = self.search.restart();
-        let worker = load.clone();
-        self.search_pending = true;
-        cx.jobs.callback(async move {
-            let rows = tokio::task::spawn_blocking(move || {
-                super::file_explorer::search_index(&root, &config, || worker.is_canceled())
-            })
-            .await
-            .unwrap_or_else(|error| Err(std::io::Error::other(error)));
-            Ok(crate::job::Callback::ui(move |compositor, cx| {
-                if load.is_canceled() {
-                    return;
-                }
-                let Some(sidebar) = compositor
-                    .find::<EditorView>()
-                    .and_then(|view| view.sidebar.as_mut())
-                else {
-                    return;
-                };
-                if revision != cx.editor.file_operation_revision() {
-                    sidebar.start_search(cx);
-                    return;
-                }
-                sidebar.search_pending = false;
-                match rows {
-                    Ok(rows) => *index.lock().unwrap() = Some(rows),
-                    Err(error) => {
-                        sidebar.clear_pending_input();
-                        cx.editor.set_error(|| error.to_string());
-                        return;
-                    }
-                }
-                sidebar.picker.refresh_query_options(cx.editor, true);
-            }))
-        });
     }
 
     pub fn update(&mut self, area: Rect, cx: &mut Context) {
@@ -239,8 +215,10 @@ impl Sidebar {
             }
         }
         self.picker.update(area, cx);
-        if self.search_pending
-            || self.picker.has_pending_render()
+        if self.picker.take_query_failure() {
+            self.clear_pending_input();
+        }
+        if self.picker.has_pending_render()
             || (self.pending_action.is_none() && self.pending_input.is_empty())
             || self.action_scheduled
         {
@@ -261,28 +239,16 @@ impl Sidebar {
                 sidebar.action_scheduled = false;
                 let action = sidebar.pending_action.take();
                 let input = std::mem::take(&mut sidebar.pending_input);
-                let result = action.map(|action| sidebar.picker_action(action, cx));
+                let result = action.map(|action| sidebar.picker_action(action, 1, cx));
                 if let Some(EventResult::Consumed(Some(callback))) = result {
                     callback(compositor, cx);
                 }
-                for (event, macro_playback) in input {
-                    if cx.editor.should_close() {
-                        break;
-                    }
-                    if macro_playback.is_empty() {
-                        compositor.handle_event(&event, cx);
-                    } else {
-                        let previous =
-                            std::mem::replace(&mut cx.interaction.macro_replaying, macro_playback);
-                        compositor.replay_event(&event, cx);
-                        cx.interaction.macro_replaying = previous;
-                    }
-                }
+                compositor.replay_deferred(input, cx);
             }));
     }
 
-    fn picker_action(&mut self, action: PickerAction, cx: &mut Context) -> EventResult {
-        let result = self.picker.execute_actions(&[action], cx);
+    fn picker_action(&mut self, action: PickerAction, steps: u32, cx: &mut Context) -> EventResult {
+        let result = self.picker.execute_actions_with_steps(&[action], steps, cx);
         if !matches!(result, EventResult::Consumed(Some(_))) && action == PickerAction::Accept {
             self.state = State::Navigating;
             self.reset_input();
@@ -295,20 +261,13 @@ impl Sidebar {
             || !self.pending_input.is_empty()
             || (self.state == State::Navigating && self.picker.has_pending_render())
         {
-            let macro_playback = cx.interaction.macro_replaying.clone();
-            // Deferred keys are recorded when dispatched, after the accepted
-            // file or prompt has become their input target.
-            if macro_playback.is_empty()
-                && matches!(event, Event::Key(_))
-                && let Some((_, keys)) = &mut cx.interaction.macro_recording
-            {
-                keys.pop();
-            }
-            self.pending_input.push((event.clone(), macro_playback));
+            self.pending_input
+                .push(DeferredEvent::capture(event, cx.interaction));
             return EventResult::Consumed(None);
         }
         let Event::Key(key) = event else {
             self.keys.clear();
+            self.count = None;
             return if self.state == State::Filtering || matches!(event, Event::Mouse(_)) {
                 self.picker.handle_event(event, cx)
             } else {
@@ -321,22 +280,41 @@ impl Sidebar {
             return self.picker.handle_event(event, cx);
         }
         let map = self.keymap(&cx.config.current.component_keys);
+        if self.state == State::Navigating
+            && consume_count_key(&mut self.count, *key, || {
+                !self.keys.pending_map(map).unwrap_or(map).contains_key(key)
+            })
+        {
+            return EventResult::Consumed(None);
+        }
         let actions = match self.keys.lookup(map, *key) {
             Lookup::Pending => return EventResult::Consumed(None),
-            Lookup::Unbound if self.state == State::Filtering => {
-                self.pending_action = None;
-                return self.picker.prompt_handle_event(event, cx);
+            Lookup::Unbound => {
+                self.count = None;
+                if self.state == State::Filtering {
+                    self.pending_action = None;
+                    return self.picker.prompt_handle_event(event, cx);
+                }
+                return EventResult::Consumed(None);
             }
-            Lookup::Unbound => return EventResult::Consumed(None),
             Lookup::Actions(actions) => actions.to_vec(),
         };
+        let count = self.count.take();
+        let steps = count.map_or(1, |count| count.get() as u32);
         for action in actions {
             match action {
+                SidebarAction::Resize => {
+                    return EventResult::Consumed(Some(Box::new(move |compositor, cx| {
+                        if let Some(view) = compositor.find::<EditorView>() {
+                            view.start_resize(cx.editor, count);
+                            cx.interaction.count = count;
+                        }
+                    })));
+                }
                 SidebarAction::Filter => {
                     self.picker.clear_filter(cx.editor);
                     self.state = State::Filtering;
                     self.picker.set_title("File Explorer (filter)");
-                    self.start_search(cx);
                     return EventResult::Consumed(None);
                 }
                 SidebarAction::FocusEditor => self.focus_buffer(),
@@ -356,28 +334,28 @@ impl Sidebar {
                     if self.state == State::Filtering
                         || self.picker.editor_data().tree.as_ref().unwrap().searching =>
                 {
-                    self.cancel_search();
+                    self.clear_pending_input();
                     self.picker.clear_filter(cx.editor);
-                    self.picker
-                        .editor_data()
-                        .tree
-                        .as_ref()
-                        .unwrap()
-                        .clear_index();
                     self.focus();
+                }
+                SidebarAction::Picker(PickerAction::Cancel) if *key == crate::ctrl!('c') => {
+                    if !cx.editor.cancel_activity(view::doc!(cx.editor).id()) {
+                        self.focus_buffer();
+                    }
                 }
                 SidebarAction::Picker(PickerAction::Accept) if self.state == State::Filtering => {
                     self.state = State::Navigating;
                     self.reset_input();
                 }
                 SidebarAction::Picker(action) => {
-                    if (self.search_pending || self.picker.has_pending_render())
+                    if self.picker.has_pending_render()
                         && matches!(
                             action,
                             PickerAction::Accept
                                 | PickerAction::AcceptKeepOpen
                                 | PickerAction::AcceptHorizontalSplit
                                 | PickerAction::AcceptVerticalSplit
+                                | PickerAction::OpenAll
                                 | PickerAction::Item(_)
                                 | PickerAction::PopulateQuicklist
                         )
@@ -385,7 +363,7 @@ impl Sidebar {
                         self.pending_action = Some(action);
                         return EventResult::Consumed(None);
                     }
-                    let result = self.picker_action(action, cx);
+                    let result = self.picker_action(action, steps, cx);
                     if matches!(result, EventResult::Consumed(Some(_)))
                         || action == PickerAction::Accept
                     {
@@ -437,6 +415,15 @@ mod tests {
         view.update(Rect::new(0, 0, 80, 24), &mut cx);
         assert!(view.sidebar.as_ref().unwrap().focused());
         assert!(cx.editor.tree.area().x > 0);
+        view.sidebar.as_mut().unwrap().width = Some(50);
+        view.update(Rect::new(0, 0, 120, 24), &mut cx);
+        assert_eq!(cx.editor.tree.area().x, 50);
+        view.update(Rect::new(0, 0, 60, 24), &mut cx);
+        assert_eq!(cx.editor.tree.area().x, 36);
+        // Hiding in a tiny terminal cancels an in-progress resize, while
+        // preserving the previously confirmed width for a larger terminal.
+        view.start_resize(cx.editor, None);
+        view.sidebar.as_mut().unwrap().width = Some(60);
         for (width, height) in [(20, 24), (80, 3), (0, 0)] {
             let area = Rect::new(0, 0, width, height);
             view.update_and_render(area, &mut tui::buffer::Buffer::empty(area), &mut cx);
@@ -446,7 +433,8 @@ mod tests {
             assert!(!view.has_pending_render());
         }
         view.update(Rect::new(0, 0, 80, 24), &mut cx);
-        assert!(cx.editor.tree.area().x > 0);
+        assert_eq!(cx.editor.tree.area().x, 50);
+        assert!(!view.has_pending_keys());
         assert!(!view.sidebar.as_ref().unwrap().focused());
         Ok(())
     }
@@ -462,7 +450,7 @@ mod tests {
                     Default::default(),
                 );
                 let original = layout;
-                let sidebar = Sidebar::reserve_space(&mut layout).unwrap();
+                let sidebar = Sidebar::reserve_space(&mut layout, None).unwrap();
                 assert_eq!(sidebar, Rect::new(3, 5, 36, original.editor.bottom() - 5));
                 assert_eq!(sidebar.right(), layout.editor.x);
                 assert_eq!(layout.editor.right(), original.editor.right());
@@ -477,6 +465,17 @@ mod tests {
     }
 
     #[test]
+    fn custom_width_is_constrained_without_losing_the_requested_size() {
+        for width in [45, 60, 120] {
+            let mut layout =
+                ApplicationLayout::new(Rect::new(3, 5, width, 30), false, true, Default::default());
+            let sidebar = Sidebar::reserve_space(&mut layout, Some(80)).unwrap();
+            assert_eq!(sidebar.width, 80.min(width - 24));
+            assert_eq!(layout.editor.width, width - sidebar.width);
+        }
+    }
+
+    #[test]
     fn tiny_terminals_keep_all_available_space_for_documents() {
         for width in [0, 1, 20, 44, 45, 80] {
             for height in [0, 1, 3, 4, 24] {
@@ -487,7 +486,7 @@ mod tests {
                     Default::default(),
                 );
                 let original = layout;
-                match Sidebar::reserve_space(&mut layout) {
+                match Sidebar::reserve_space(&mut layout, None) {
                     Some(sidebar) => {
                         assert!(layout.editor.width >= 24);
                         assert_eq!(sidebar.width + layout.editor.width, width);

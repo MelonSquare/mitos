@@ -8,10 +8,10 @@ use anyhow::Result;
 use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::Arc};
 use tui::text::Span;
 use vcs::operations::{
-    history::{CommitEntry, HistoryCursor, HistoryFile, HistoryPage, RevisionFile},
+    history::{CommitEntry, HistoryFile, RevisionFile},
     GitRepository,
 };
-use view::{features::change_review::HistoricalReviewRequest, DocumentId, Editor};
+use view::{editor::Action, features::change_review::HistoricalReviewRequest, DocumentId, Editor};
 
 #[cfg(test)]
 mod tests;
@@ -60,10 +60,10 @@ fn browser(
     repo: GitRepository,
     path: Option<PathBuf>,
     buffer: Option<DocumentId>,
-) -> Result<Picker<CommitEntry, Data>> {
+) -> Result<Picker<Arc<CommitEntry>, Data>> {
     let cursor = repo.history_cursor(path.as_deref())?;
     let title = if path.is_some() {
-        "File history · first parent · Enter review"
+        "File history · first parent · Enter version"
     } else {
         "Git history · Enter files"
     };
@@ -74,53 +74,58 @@ fn browser(
         paths: Arc::new(crate::commands::picker::PathStyleConfig::new(editor)),
     };
     let preview_repo = data.repo.clone();
-    let accept = data.clone();
-    let actions = data.clone();
-    let mut pager = Pager {
-        repo: repo.clone(),
+    let pager = crate::ui::picker::paged::Paged::new(
         cursor,
-        pending: None,
-        rows: Vec::new(),
-        failed: false,
-        capped: false,
-    };
+        [
+            "More history available",
+            "Loading history…",
+            "Complete history",
+        ],
+        history_row_bytes,
+        move |cursor, _cancel| {
+            let repo = repo.clone();
+            Box::pin(async move {
+                let page = repo.history_page(cursor).await?;
+                Ok(crate::ui::picker::paged::Page {
+                    rows: page.commits,
+                    next: page.next,
+                })
+            })
+        },
+    )
+    .with_suspend(vcs::operations::history::HistoryCursor::suspend);
     let picker = Picker::new_with_callback_result(
         editor.redraw().clone(),
         [
-            PickerColumn::new("commit", |c: &CommitEntry, data: &Data| {
+            PickerColumn::new("commit", |c: &Arc<CommitEntry>, data: &Data| {
                 Span::styled(c.id.short(), data.theme.get("constant")).into()
             }),
-            PickerColumn::new("committed", |c: &CommitEntry, data: &Data| {
+            PickerColumn::new("committed", |c: &Arc<CommitEntry>, data: &Data| {
                 Span::styled(
                     c.date.get(..10).unwrap_or(&c.date),
                     data.theme.get("ui.text.inactive"),
                 )
                 .into()
             }),
-            PickerColumn::new("author", |c: &CommitEntry, data: &Data| {
+            PickerColumn::new("author", |c: &Arc<CommitEntry>, data: &Data| {
                 Span::styled(c.author.as_str(), data.theme.get("string.special")).into()
             }),
-            PickerColumn::new("subject", |c: &CommitEntry, _: &Data| {
+            PickerColumn::new("subject", |c: &Arc<CommitEntry>, _: &Data| {
                 c.subject.as_str().into()
             }),
         ],
         3,
         [],
         data,
-        move |cx, commit, action| {
+        |cx, commit, data, action| {
             if let Some(file) = &commit.file {
-                match review_request(cx.editor, &accept.repo, commit, file, 0) {
-                    Ok(request) => {
-                        cx.editor.open_historical_review(request, action);
-                    }
-                    Err(error) => {
-                        cx.editor.set_error(|| error.to_string());
-                        return PickerCallbackResult::KeepOpen;
-                    }
+                if let Err(error) = open_file(cx.editor, &data.repo, commit, file, 0, action) {
+                    cx.editor.set_error(|| error.to_string());
+                    return PickerCallbackResult::KeepOpen;
                 }
                 PickerCallbackResult::Close
             } else {
-                let data = accept.clone();
+                let data = data.clone();
                 let commit = commit.clone();
                 PickerCallbackResult::CloseWithCallback(Box::new(move |compositor, cx| {
                     let parent = compositor.last_picker.take();
@@ -134,17 +139,17 @@ fn browser(
     .with_title(title)
     .with_help(|maps| super::actions::help(&maps.history_picker))
     .with_item_key(|c| c.id.as_str().to_owned())
-    .with_editor_updates(move |cx| pager.update(cx))
-    .with_item_actions(
+    .with_paged_updates(pager)
+    .with_item_data_actions(
         |maps| &maps.history_picker,
-        move |_, row, action| {
+        |_, row, data, action| {
             if action != PickerItemAction::Actions {
                 return PickerCallbackResult::KeepOpen;
             }
             let Some(commit) = row else {
                 return PickerCallbackResult::KeepOpen;
             };
-            let data = actions.clone();
+            let data = data.clone();
             let commit = commit.clone();
             PickerCallbackResult::KeepOpenWithCallback(Box::new(move |compositor, cx| {
                 compositor.push(Box::new(overlaid(action_picker(
@@ -155,7 +160,7 @@ fn browser(
     );
     let picker = if path.is_some() {
         picker.with_custom_preview(crate::ui::change_review::HistoricalReviewPreview::new(
-            |commit: &CommitEntry| commit.file.as_ref().map(|_| commit.id.clone()),
+            |commit: &Arc<CommitEntry>| commit.file.as_ref().map(|_| commit.id.clone()),
             move |editor, commit| {
                 review_request(
                     editor,
@@ -174,89 +179,26 @@ fn browser(
     Ok(picker)
 }
 
-const HISTORY_DISPLAY_LIMIT: usize = 5000;
-
-struct Pager {
-    repo: GitRepository,
-    cursor: Option<HistoryCursor>,
-    pending: Option<tokio::sync::oneshot::Receiver<Result<HistoryPage>>>,
-    rows: Vec<CommitEntry>,
-    failed: bool,
-    capped: bool,
-}
-impl Pager {
-    fn update(
-        &mut self,
-        cx: crate::ui::picker::UpdateContext<'_, CommitEntry>,
-    ) -> Option<Vec<CommitEntry>> {
-        if cx.resumed {
-            self.pending = None;
-            self.failed = false;
-        }
-        let mut changed = false;
-        if let Some(pending) = &mut self.pending {
-            match pending.try_recv() {
-                Ok(result) => {
-                    self.pending = None;
-                    match result {
-                        Ok(page) => {
-                            self.rows.extend(page.commits);
-                            self.cursor = page.next;
-                            self.capped =
-                                self.rows.len() >= HISTORY_DISPLAY_LIMIT && self.cursor.is_some();
-                            if self.capped {
-                                self.cursor = None;
-                            }
-                            changed = true;
-                        }
-                        Err(error) => {
-                            self.failed = true;
-                            cx.editor.set_error(|| error.to_string());
-                        }
-                    }
-                }
-                Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
-                    self.pending = None;
-                    self.failed = true;
-                }
-                Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
-            }
-        }
-        // Wait for the published page to be matched before consulting its viewport.
-        if !changed
-            && self.pending.is_none()
-            && !self.failed
-            && (self.rows.is_empty() || !cx.query.trim().is_empty() || cx.near_end)
-            && let Some(cursor) = self.cursor.clone()
-        {
-            let repo = self.repo.clone();
-            let cancel = cx.task.restart();
-            let redraw = cx.editor.redraw().clone();
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            self.pending = Some(rx);
-            tokio::spawn(async move {
-                if let Some(result) =
-                    event::cancelable_future(repo.history_page(cursor), cancel).await
-                {
-                    let _ = tx.send(result);
-                    redraw.request();
-                }
-            });
-        }
-        *cx.incomplete = self.cursor.is_some() || self.capped || self.failed;
-        *cx.status = Some(if self.failed {
-            "History incomplete; reopen to retry".into()
-        } else if self.capped {
-            "5000 loaded; history limit reached".into()
-        } else if self.pending.is_some() {
-            "Loading history…".into()
-        } else if self.cursor.is_some() {
-            "More history available".into()
-        } else {
-            "Complete history".into()
+/// Conservative retained metadata and matching-text estimate, excluding Git's
+/// traversal state and object cache. Shared replay rows count only once.
+fn history_row_bytes(row: &Arc<CommitEntry>) -> usize {
+    let text = row.id.as_str().len()
+        + row.author.len()
+        + row.date.len()
+        + row.subject.len()
+        + row
+            .parents
+            .iter()
+            .map(|id| id.as_str().len())
+            .sum::<usize>()
+        + row.file.as_ref().map_or(0, |file| {
+            file.before
+                .iter()
+                .chain(&file.after)
+                .map(|path| path.as_os_str().as_encoded_bytes().len())
+                .sum::<usize>()
         });
-        changed.then(|| self.rows.clone())
-    }
+    std::mem::size_of::<CommitEntry>() + 128 + text * 5
 }
 
 fn review_request(
@@ -268,6 +210,26 @@ fn review_request(
 ) -> Result<HistoricalReviewRequest> {
     let (before, after) = file.endpoints(commit, parent)?;
     HistoricalReviewRequest::revisions(editor, repo.clone(), before, after)
+}
+
+fn open_file(
+    editor: &mut Editor,
+    repo: &GitRepository,
+    commit: &CommitEntry,
+    file: &HistoryFile,
+    parent: usize,
+    action: Action,
+) -> Result<()> {
+    if let Some(path) = &file.after {
+        let endpoint = RevisionFile::new(commit.id.clone(), path.clone())?;
+        let request =
+            HistoricalReviewRequest::revisions(editor, repo.clone(), None, Some(endpoint))?;
+        editor.open_historical_version(request, action);
+    } else {
+        let request = review_request(editor, repo, commit, file, parent)?;
+        editor.open_historical_review(request, action);
+    }
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -284,7 +246,7 @@ struct Choice {
 fn action_picker(
     editor: &Editor,
     data: Data,
-    commit: CommitEntry,
+    commit: Arc<CommitEntry>,
     baseline: usize,
 ) -> Picker<Choice, ()> {
     let title = format!("{} · {}", commit.id.short(), commit.subject);
@@ -334,7 +296,7 @@ fn action_picker(
         0,
         choices,
         (),
-        move |cx, choice, action| {
+        move |cx, choice, _, action| {
             let result = (|| -> Result<bool> {
                 match choice.kind {
                     ChoiceKind::Review(parent) => {
@@ -350,7 +312,12 @@ fn action_picker(
                             Ok(true)
                         }
                     }
-                    ChoiceKind::Version | ChoiceKind::Buffer => {
+                    ChoiceKind::Version => {
+                        let file = commit.file.as_ref().unwrap();
+                        open_file(cx.editor, &data.repo, &commit, file, baseline, action)?;
+                        Ok(false)
+                    }
+                    ChoiceKind::Buffer => {
                         let path = commit
                             .file
                             .as_ref()
@@ -359,25 +326,13 @@ fn action_picker(
                                 anyhow::anyhow!("This file is deleted in the selected revision")
                             })?;
                         let endpoint = RevisionFile::new(commit.id.clone(), path.clone())?;
-                        let request = match choice.kind {
-                            ChoiceKind::Buffer => HistoricalReviewRequest::against_buffer(
-                                cx.editor,
-                                data.repo.clone(),
-                                endpoint,
-                                data.buffer.unwrap(),
-                            )?,
-                            _ => HistoricalReviewRequest::revisions(
-                                cx.editor,
-                                data.repo.clone(),
-                                None,
-                                Some(endpoint),
-                            )?,
-                        };
-                        if matches!(choice.kind, ChoiceKind::Version) {
-                            cx.editor.open_historical_version(request, action);
-                        } else {
-                            cx.editor.open_historical_review(request, action);
-                        }
+                        let request = HistoricalReviewRequest::against_buffer(
+                            cx.editor,
+                            data.repo.clone(),
+                            endpoint,
+                            data.buffer.unwrap(),
+                        )?;
+                        cx.editor.open_historical_review(request, action);
                         Ok(false)
                     }
                 }
@@ -412,30 +367,26 @@ fn action_picker(
 #[derive(Clone)]
 struct Files {
     data: Data,
-    commit: CommitEntry,
+    commit: Arc<CommitEntry>,
     parent: usize,
     path: Option<PathBuf>,
 }
 fn files_picker(
     editor: &Editor,
     data: Data,
-    commit: CommitEntry,
+    commit: Arc<CommitEntry>,
     parent: usize,
     path: Option<PathBuf>,
     browser: Option<Box<dyn Component>>,
 ) -> Picker<HistoryFile, Files> {
     let browser = Rc::new(RefCell::new(browser));
     let title = format!(
-        "{} · parent {} · Enter review",
+        "{} · parent {} · Enter version",
         commit.id.short(),
         parent + 1
     );
     let preview_repo = data.repo.clone();
     let preview_commit = commit.clone();
-    let accept = data.clone();
-    let selected = commit.clone();
-    let menu_data = data.clone();
-    let menu_commit = commit.clone();
     let load = Files {
         data: data.clone(),
         commit: commit.clone(),
@@ -467,17 +418,15 @@ fn files_picker(
             parent,
             path,
         },
-        move |cx, file, action| match review_request(
+        |cx, file, data, action| match open_file(
             cx.editor,
-            &accept.repo,
-            &selected,
+            &data.data.repo,
+            &data.commit,
             file,
-            parent,
+            data.parent,
+            action,
         ) {
-            Ok(request) => {
-                cx.editor.open_historical_review(request, action);
-                PickerCallbackResult::Close
-            }
+            Ok(()) => PickerCallbackResult::Close,
             Err(error) => {
                 cx.editor.set_error(|| error.to_string());
                 PickerCallbackResult::KeepOpen
@@ -500,9 +449,9 @@ fn files_picker(
         ));
         hints
     })
-    .with_item_actions(
+    .with_item_data_actions(
         |maps| &maps.history_picker,
-        move |_, file, action| {
+        move |_, file, data, action| {
             if action == PickerItemAction::HistoryBack {
                 if browser.borrow().is_none() {
                     return PickerCallbackResult::KeepOpen;
@@ -520,9 +469,10 @@ fn files_picker(
             let Some(file) = file else {
                 return PickerCallbackResult::KeepOpen;
             };
-            let data = menu_data.clone();
-            let mut commit = menu_commit.clone();
-            commit.file = Some(file.clone());
+            let parent = data.parent;
+            let mut commit = data.commit.clone();
+            let data = data.data.clone();
+            Arc::make_mut(&mut commit).file = Some(file.clone());
             PickerCallbackResult::KeepOpenWithCallback(Box::new(move |compositor, cx| {
                 let mut data = data;
                 if data.buffer.is_none() {

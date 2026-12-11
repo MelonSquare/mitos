@@ -2,11 +2,10 @@ use crate::compositor::DrawContext;
 use crate::keymap::component::PopupAction;
 use crate::{
     commands::Open,
-    compositor::{Callback, Component, Context, Event, EventResult},
+    compositor::{Callback, Component, Context, Cursor, Event, EventResult},
     key,
     ui::panel::{self, PopupBorder},
 };
-use tui::buffer::BufferExt as _;
 use tui::{buffer::Buffer as Surface, scrollbar, widgets::Widget};
 use ui_core::keymap::{Binding, KeymapState, Lookup};
 
@@ -39,6 +38,7 @@ pub struct Popup<T: Component> {
     contents: T,
     position: Option<DisplayPosition>,
     area: Rect,
+    inner_area: Rect,
     position_bias: Open,
     scroll_half_pages: usize,
     auto_close: bool,
@@ -57,6 +57,7 @@ impl<T: Component> Popup<T> {
             position: None,
             position_bias: Open::Below,
             area: Rect::new(0, 0, 0, 0),
+            inner_area: Rect::default(),
             scroll_half_pages: 0,
             auto_close: false,
             ignore_escape_key: false,
@@ -244,7 +245,8 @@ impl<T: Component> Popup<T> {
             ..
         }: &MouseEvent,
     ) -> EventResult {
-        if self.auto_close && matches!(kind, MouseEventKind::Down(_)) {
+        let inside = self.area.contains(tui::layout::Position::new(x, y));
+        if !inside && self.auto_close && matches!(kind, MouseEventKind::Down(_)) {
             let close_fn: Callback = Box::new(|compositor, _| {
                 // remove the layer
                 compositor.remove(self.id.as_ref());
@@ -253,16 +255,14 @@ impl<T: Component> Popup<T> {
             return EventResult::Ignored(Some(close_fn));
         }
 
-        let mouse_is_within_popup = x >= self.area.left()
-            && x < self.area.right()
-            && y >= self.area.top()
-            && y < self.area.bottom();
-
-        if !mouse_is_within_popup {
+        if !inside {
             return EventResult::Ignored(None);
         }
 
         match kind {
+            MouseEventKind::Down(_) | MouseEventKind::Up(_) | MouseEventKind::Drag(_) => {
+                EventResult::Consumed(None)
+            }
             MouseEventKind::ScrollDown if self.has_scrollbar => {
                 self.scroll_half_page_down();
                 EventResult::Consumed(None)
@@ -300,10 +300,11 @@ impl<T: Component> Component for Popup<T> {
             _ => return EventResult::Ignored(None),
         };
 
+        let popup_keys = &cx.config.current.component_keys.popup;
         if key!(Esc) == key
             && self.ignore_escape_key
             && !self.has_pending_keys()
-            && matches!(cx.config.current.component_keys.popup.0.get(&key), Some(Binding::Actions(actions)) if actions == &[PopupAction::Cancel])
+            && popup_keys.get(&key).and_then(Binding::actions) == Some(&[PopupAction::Cancel])
         {
             return EventResult::Ignored(None);
         }
@@ -377,8 +378,10 @@ impl<T: Component> Component for Popup<T> {
         } else {
             cx.editor.theme.get("ui.popup")
         };
-        cx.hyperlinks.borrow_mut().clear(area);
-        surface.clear_with(area, background);
+        if !self.contents.owns_cursor() {
+            cx.exclude_cursor(area);
+        }
+        cx.clear_area(surface, area, background);
 
         let mut inner = area;
         if render_borders {
@@ -386,6 +389,7 @@ impl<T: Component> Component for Popup<T> {
             inner = block.inner(area);
             Widget::render(block, area, surface);
         }
+        self.inner_area = inner;
         let max_offset = child_height.saturating_sub(inner.height) as usize;
         let half_page_size = (inner.height / 2) as usize;
         let scroll = clamp_scroll(&mut self.scroll_half_pages, half_page_size, max_offset);
@@ -410,6 +414,14 @@ impl<T: Component> Component for Popup<T> {
         }
     }
 
+    fn owns_cursor(&self) -> bool {
+        self.contents.owns_cursor()
+    }
+
+    fn cursor(&self, _area: Rect, cx: &DrawContext) -> Cursor {
+        self.contents.cursor(self.inner_area, cx)
+    }
+
     fn id(&self) -> Option<&'static str> {
         Some(self.id)
     }
@@ -431,7 +443,37 @@ fn clamp_scroll(half_pages: &mut usize, half_page_size: usize, max_offset: usize
 
 #[cfg(test)]
 mod tests {
-    use super::clamp_scroll;
+    use super::*;
+    use crate::ui::Text;
+    use ui_core::input::{KeyModifiers, MouseButton};
+
+    #[test]
+    fn popup_owns_clicks_inside_and_dismisses_on_outside_press() {
+        let mut popup = Popup::new("test-popup", Text::new("Message".into())).auto_close(true);
+        popup.area = Rect::new(4, 2, 10, 6);
+
+        let mut mouse = MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 4,
+            row: 2,
+            modifiers: KeyModifiers::empty(),
+        };
+        assert!(matches!(
+            popup.handle_mouse_event(&mouse),
+            EventResult::Consumed(None)
+        ));
+        mouse.kind = MouseEventKind::Up(MouseButton::Left);
+        assert!(matches!(
+            popup.handle_mouse_event(&mouse),
+            EventResult::Consumed(None)
+        ));
+        mouse.kind = MouseEventKind::Down(MouseButton::Left);
+        mouse.column -= 1;
+        assert!(matches!(
+            popup.handle_mouse_event(&mouse),
+            EventResult::Ignored(Some(_))
+        ));
+    }
 
     #[test]
     fn clamped_scroll_is_stable_across_frames() {

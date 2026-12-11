@@ -1,6 +1,6 @@
-//! The fixed code-actions, formatting, and write pipeline for one accepted save.
+//! The code-actions, formatting, pre-save hooks, and write pipeline for one accepted save.
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, future::Future};
 
 use editor_core::Transaction;
 use futures_util::{future::BoxFuture, stream::FuturesUnordered, FutureExt, StreamExt};
@@ -9,9 +9,10 @@ use lsp_client::{
     LanguageServerId, OffsetEncoding,
 };
 
-use super::PreparedSave;
+use super::{pre_save, PreparedSave};
 use crate::{
     action::{code_actions_for_range, LspActionContext},
+    activity::ActivityGuard,
     document::FormatterError,
     features::formatting::FormatSnapshot,
     Editor,
@@ -38,6 +39,8 @@ pub struct SaveTask(BoxFuture<'static, Result<SaveUpdate, SaveError>>);
 /// requesting code actions, applying edits, or submitting a write can fail it.
 #[derive(Debug, thiserror::Error)]
 pub enum SaveError {
+    #[error("Save cancelled")]
+    Canceled,
     #[error("{0}")]
     CodeActions(#[source] lsp_client::Error),
     #[error("{0}")]
@@ -63,6 +66,8 @@ pub struct SaveUpdate {
 struct SaveOperation {
     request: PreparedSave,
     kinds: VecDeque<CodeActionKind>,
+    pre_save: Option<Box<pre_save::PreSave>>,
+    activity: Option<ActivityGuard>,
 }
 
 enum CompletedStage {
@@ -83,15 +88,20 @@ enum CompletedStage {
         snapshot: Box<FormatSnapshot>,
         result: Result<Transaction, FormatterError>,
     },
+    WillSave(Box<pre_save::Update>),
 }
 
-/// Submit a prepared document save. Plain writes are queued immediately; saves
-/// with pre-save work return tasks for the frontend to drive without owning policy.
+/// Submit a prepared document save. Writes without pre-save work queue immediately;
+/// asynchronous stages are returned for the frontend to drive without owning policy.
 pub fn submit(editor: &mut Editor, request: PreparedSave) -> Result<SaveProgress, SaveError> {
+    let activity = (request.reason == lsp_client::lsp::TextDocumentSaveReason::MANUAL)
+        .then(|| editor.start_cancellable_activity("Writing", Some(request.doc_id)));
     if !request.auto_format && !request.code_actions {
         return SaveOperation {
             request,
             kinds: VecDeque::new(),
+            pre_save: None,
+            activity,
         }
         .write(editor);
     }
@@ -109,10 +119,42 @@ pub fn submit(editor: &mut Editor, request: PreparedSave) -> Result<SaveProgress
         .into_iter()
         .map(CodeActionKind::from)
         .collect();
-    SaveOperation { request, kinds }.advance(editor)
+    SaveOperation {
+        request,
+        kinds,
+        pre_save: None,
+        activity,
+    }
+    .advance(editor)
 }
 
 impl SaveOperation {
+    fn pending(
+        self,
+        stage: impl Future<Output = Result<CompletedStage, SaveError>> + Send + 'static,
+    ) -> SaveProgress {
+        SaveProgress::Pending(SaveTask(
+            async move {
+                let stage = if let Some(cancel) = self
+                    .activity
+                    .as_ref()
+                    .and_then(ActivityGuard::cancel_handle)
+                {
+                    event::cancelable_future(stage, cancel)
+                        .await
+                        .ok_or(SaveError::Canceled)??
+                } else {
+                    stage.await?
+                };
+                Ok(SaveUpdate {
+                    operation: self,
+                    stage,
+                })
+            }
+            .boxed(),
+        ))
+    }
+
     fn advance(mut self, editor: &mut Editor) -> Result<SaveProgress, SaveError> {
         let Some(doc) = editor.document(self.request.doc_id) else {
             return Ok(SaveProgress::DocumentClosed);
@@ -130,58 +172,55 @@ impl SaveOperation {
                 continue;
             };
             let context = LspActionContext::new(doc);
-            return Ok(SaveProgress::Pending(SaveTask(
-                async move {
-                    let actions = request.await.map_err(SaveError::CodeActions)?;
-                    Ok(SaveUpdate {
-                        operation: self,
-                        stage: CompletedStage::Actions {
-                            context,
-                            server,
-                            kind,
-                            actions,
-                        },
-                    })
-                }
-                .boxed(),
-            )));
+            return Ok(self.pending(async move {
+                let actions = request.await.map_err(SaveError::CodeActions)?;
+                Ok(CompletedStage::Actions {
+                    context,
+                    server,
+                    kind,
+                    actions,
+                })
+            }));
         }
         // Build formatting only after all action kinds have completed: each stage
         // must see edits from its predecessor, including language overrides.
         if self.request.auto_format
             && let Some(format) = doc.auto_format_for_view(editor, self.request.origin)
         {
-            let snapshot = Box::new(FormatSnapshot::new(editor, doc));
-            return Ok(SaveProgress::Pending(SaveTask(
-                async move {
-                    let result = format.await;
-                    Ok(SaveUpdate {
-                        operation: self,
-                        stage: CompletedStage::Formatting { snapshot, result },
-                    })
-                }
-                .boxed(),
-            )));
+            let snapshot = Box::new(FormatSnapshot::new(editor, doc, format.server));
+            return Ok(self.pending(async move {
+                let result = format.future.await;
+                Ok(CompletedStage::Formatting { snapshot, result })
+            }));
         }
         // Keep pre-save work deferred, including when no configured provider is
         // available. This preserves command and batch submission error timing.
-        Ok(SaveProgress::Pending(SaveTask(
-            async move {
-                Ok(SaveUpdate {
-                    operation: self,
-                    stage: CompletedStage::Write,
-                })
-            }
-            .boxed(),
-        )))
+        Ok(self.pending(async { Ok(CompletedStage::Write) }))
     }
 
-    fn write(self, editor: &mut Editor) -> Result<SaveProgress, SaveError> {
-        if editor.document(self.request.doc_id).is_none() {
+    fn write(mut self, editor: &mut Editor) -> Result<SaveProgress, SaveError> {
+        let Some(doc) = editor.document(self.request.doc_id) else {
             return Ok(SaveProgress::DocumentClosed);
+        };
+        let pre_save = self.pre_save.get_or_insert_with(|| {
+            Box::new(pre_save::PreSave::new(editor, doc, self.request.reason))
+        });
+        if let Some(request) = pre_save.next(editor, doc, self.request.reason) {
+            return Ok(self.pending(async move {
+                let update = request.await;
+                Ok(CompletedStage::WillSave(Box::new(update)))
+            }));
+        }
+        if let Some(activity) = &mut self.activity {
+            editor.make_activity_committed(activity);
         }
         editor
-            .save(self.request.doc_id, self.request.path, self.request.force)
+            .save_with_activity(
+                self.request.doc_id,
+                self.request.path,
+                self.request.force,
+                self.activity,
+            )
             .map_err(SaveError::Write)?;
         Ok(SaveProgress::Queued)
     }
@@ -190,7 +229,18 @@ impl SaveOperation {
 impl SaveUpdate {
     pub fn apply(self, editor: &mut Editor) -> Result<SaveProgress, SaveError> {
         let Self { operation, stage } = self;
+        if operation
+            .activity
+            .as_ref()
+            .is_some_and(ActivityGuard::is_canceled)
+        {
+            return Err(SaveError::Canceled);
+        }
         match stage {
+            CompletedStage::WillSave(update) => {
+                update.apply(editor, operation.request.doc_id);
+                operation.write(editor)
+            }
             CompletedStage::Write => operation.write(editor),
             CompletedStage::Actions {
                 context,
@@ -219,33 +269,27 @@ impl SaveUpdate {
                         _ => None,
                     })
                     .collect();
-                Ok(SaveProgress::Pending(SaveTask(
-                    async move {
-                        let mut edits = Vec::new();
-                        for (edit, resolve) in steps {
-                            if let Some(resolve) = resolve {
-                                match resolve.await {
-                                    Ok(action) => edits.extend(action.edit),
-                                    Err(error) => log::error!(
-                                        "code-actions-on-save: resolve failed: {error:?}"
-                                    ),
+                Ok(operation.pending(async move {
+                    let mut edits = Vec::new();
+                    for (edit, resolve) in steps {
+                        if let Some(resolve) = resolve {
+                            match resolve.await {
+                                Ok(action) => edits.extend(action.edit),
+                                Err(error) => {
+                                    log::error!("code-actions-on-save: resolve failed: {error:?}")
                                 }
-                            } else {
-                                edits.extend(edit);
                             }
+                        } else {
+                            edits.extend(edit);
                         }
-                        Ok(SaveUpdate {
-                            operation,
-                            stage: CompletedStage::Edits {
-                                context,
-                                server,
-                                offset_encoding,
-                                edits,
-                            },
-                        })
                     }
-                    .boxed(),
-                )))
+                    Ok(CompletedStage::Edits {
+                        context,
+                        server,
+                        offset_encoding,
+                        edits,
+                    })
+                }))
             }
             CompletedStage::Edits {
                 context,

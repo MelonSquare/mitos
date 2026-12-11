@@ -19,7 +19,7 @@ The title in the top border identifies the picker.
 
 Use `Ctrl-n` and `Ctrl-p` or the arrow keys to move between results. `Enter`
 opens the selected item; `Alt-Enter` opens it in the background while keeping
-the picker open. `Ctrl-v` opens a vertical split and `Ctrl-s` a horizontal one.
+the picker open. `Ctrl-v` opens a split to the right and `Ctrl-s` opens one below.
 `Ctrl-t` toggles the preview. `Esc` closes the picker.
 
 Scroll the preview with `Alt-j` / `Alt-k` or `Alt-Down` / `Alt-Up`. Each press
@@ -131,13 +131,24 @@ directories and your selection.
 
 | Key | Action |
 | --- | --- |
-| `j` / `k` or `Down` / `Up` | Select an entry |
+| `j` / `k` or `Down` / `Up` | Move by one entry, or use a count such as `10j` |
+| `g g` / `g e` | Select the first or last entry |
 | `Enter` | Expand or collapse a directory, or open a file |
+| `z o` / `z c` / `z a` | Expand, collapse, or toggle the selected directory |
+| `z C` | Collapse all directories |
 | `/` | Start a search |
 | `Enter` while searching | Confirm the search and navigate the filtered tree |
 | `Esc` with a search | Clear the search and keep the sidebar focused |
 | `Esc` without a search | Return to the editor |
 | `q` while navigating | Hide the sidebar |
+| `Ctrl-w r` while navigating | Resize the sidebar |
+
+The `z` shortcuts apply to the unfiltered tree.
+
+To change the width, press `Ctrl-w r`, then `h` / `Left` to shrink it or
+`l` / `Right` to grow it. Press `Enter` to keep the width or `Esc` to cancel.
+The sidebar remembers its width when hidden and reopened. See
+[Resize windows](./files.md#resize-windows) for counts and resetting sizes.
 
 Search uses fuzzy matching and includes collapsed directories, excluding Git
 and other version control metadata. Results show matching names with their
@@ -182,6 +193,19 @@ to unignore a path:
 !.gitignore
 !.gitattributes
 ```
+
+## Loading large collections
+
+Git history and branch pickers load more results as you scroll or search.
+Clear the query to stop searching further. A `?` in the result count means the
+list is incomplete, so an empty list may still gain matches while loading.
+
+In Git history pickers, press `Ctrl-l` to pause loading. Press it again to
+continue, or to retry after a loading error. If history loading pauses
+automatically, use the same shortcut to load more. Remap `toggle_loading` under
+`[keys.history-picker]` to change this shortcut.
+
+If loading fails, an error appears and results already loaded remain available.
 
 ## Refreshing results
 

@@ -236,6 +236,10 @@ impl<T: Item> Menu<T> {
         })
     }
 
+    pub(crate) fn notify_selection(&self, editor: &mut Editor) {
+        (self.callback_fn)(editor, self.selection(), MenuEvent::Update);
+    }
+
     pub fn selection_mut(&mut self) -> Option<&mut T> {
         self.cursor.and_then(|cursor| {
             self.matches
@@ -341,8 +345,7 @@ impl<T: Item + 'static> Component for Menu<T> {
             .unwrap_or_else(|| theme.get("ui.text"));
         let selected = theme.get("ui.menu.selected");
 
-        cx.hyperlinks.borrow_mut().clear(area);
-        surface.clear_with(area, style);
+        cx.clear_area(surface, area, style);
 
         let scroll = self.scroll;
 
@@ -393,5 +396,4 @@ impl<T: Item + 'static> Component for Menu<T> {
         }
     }
 }
-use tui::buffer::BufferExt as _;
 use view::graphics::RectExt as _;

@@ -3,6 +3,7 @@ use super::ReviewView;
 use crate::compositor::DrawContext;
 use crate::{
     compositor::{Context, EventResult},
+    keymap::component::{action_hint, ComponentKeymaps, PickerAction},
     ui::picker::{
         scroll::{self, PreviewScroll},
         PickerPreview, PreviewAction,
@@ -12,6 +13,7 @@ use event::TaskController;
 use std::{sync::Arc, time::Duration};
 use tokio::sync::oneshot;
 use tui::buffer::Buffer;
+use ui_core::keymap::Keymap;
 use view::{
     features::change_review::{HistoricalReviewRequest, HistoricalReviewSnapshot},
     graphics::Rect,
@@ -24,6 +26,7 @@ type Key<T, K> = Box<dyn Fn(&T) -> Option<K>>;
 /// One selected comparison, canceled when hidden or replaced; pagination rows have no key.
 pub struct HistoricalReviewPreview<T, K> {
     key: Key<T, K>,
+    keymap: fn(&ComponentKeymaps) -> &Keymap<PickerAction>,
     capture: Capture<T>,
     selected: Option<(K, HistoricalReviewRequest)>,
     task: TaskController,
@@ -42,6 +45,7 @@ impl<T, K: Eq> HistoricalReviewPreview<T, K> {
     ) -> Self {
         Self {
             key: Box::new(key),
+            keymap: |maps| &maps.history_picker,
             capture: Box::new(capture),
             selected: None,
             task: TaskController::new(),
@@ -52,6 +56,11 @@ impl<T, K: Eq> HistoricalReviewPreview<T, K> {
             scroll: PreviewScroll::default(),
             opened_document: false,
         }
+    }
+
+    pub fn with_keymap(mut self, keymap: fn(&ComponentKeymaps) -> &Keymap<PickerAction>) -> Self {
+        self.keymap = keymap;
+        self
     }
 
     fn stop(&mut self) {
@@ -81,7 +90,7 @@ impl<T, K: Eq> HistoricalReviewPreview<T, K> {
         if self
             .selected
             .as_ref()
-            .is_none_or(|(old, policy)| *old != key || !policy.same_policy(&request))
+            .is_none_or(|(old, previous)| *old != key || !previous.same_context(&request))
         {
             self.stop();
             self.selected = Some((key, request));
@@ -92,9 +101,6 @@ impl<T, K: Eq> HistoricalReviewPreview<T, K> {
 impl<T, K: Eq> PickerPreview<T> for HistoricalReviewPreview<T, K> {
     fn cancel(&mut self) {
         self.stop();
-    }
-    fn open_on_accept(&self, item: &T) -> bool {
-        (self.key)(item).is_some()
     }
     fn close_on_open(&self) -> bool {
         self.opened_document
@@ -133,7 +139,8 @@ impl<T, K: Eq> PickerPreview<T> for HistoricalReviewPreview<T, K> {
                             let view = ReviewView::from_shared(
                                 "Historical change".into(),
                                 snapshot.review.clone(),
-                            );
+                            )
+                            .with_source(snapshot.source.clone());
                             self.ready = Some(view);
                             self.snapshot = Some(snapshot);
                         }
@@ -158,7 +165,7 @@ impl<T, K: Eq> PickerPreview<T> for HistoricalReviewPreview<T, K> {
     ) {
         let content = Rect::new(area.x, area.y, area.width, area.height.saturating_sub(1));
         if let Some(view) = &mut self.ready {
-            let heading = view.heading_rows() as u16;
+            let heading = 1;
             let rows = content.height.saturating_sub(heading);
             self.scroll.update(rows, view.review.lines.len());
             view.draw(scroll::text_area(content), surface, cx, self.scroll.offset);
@@ -187,8 +194,7 @@ impl<T, K: Eq> PickerPreview<T> for HistoricalReviewPreview<T, K> {
             );
         }
         if area.height > 1 {
-            use crate::keymap::component::{action_hint, PickerAction};
-            let keys = &cx.config.component_keys.history_picker;
+            let keys = (self.keymap)(&cx.config.component_keys);
             surface.set_stringn(
                 area.x,
                 area.bottom() - 1,
@@ -233,6 +239,7 @@ impl<T, K: Eq> PickerPreview<T> for HistoricalReviewPreview<T, K> {
 mod tests {
     use super::*;
     use crate::{application::TestApplication, job::Jobs, ui::picker::test::application};
+    use crate::{args::Args, config::Config};
 
     fn render(
         preview: &mut HistoricalReviewPreview<u8, u8>,
@@ -313,12 +320,83 @@ mod tests {
         assert!(preview.pending.is_some());
         let surface = render(&mut preview, 0, &mut app);
         assert!(preview.pending.is_none() && preview.snapshot.is_none());
-        assert!(
-            !preview.open_on_accept(&0),
-            "pagination rows must use normal picker acceptance"
-        );
         let text: String = surface.content.iter().map(|cell| cell.symbol()).collect();
         assert!(!text.contains("removed"));
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[cfg_attr(
+        not(feature = "runtime-grammars"),
+        ignore = "requires compiled runtime grammars; enable the runtime-grammars feature"
+    )]
+    async fn historical_picker_preserves_both_sides_multiline_syntax() -> anyhow::Result<()> {
+        let mut config = Config::default();
+        config.editor.lsp.enable = false;
+        config.editor.files.watch.enable = false;
+        config.editor.files.watch.watch_vcs = false;
+        let loader = language::Loader::new(
+            toml::from_str(
+                r#"
+                [[language]]
+                name = "rust"
+                scope = "source.rust"
+                file-types = ["rs"]
+            "#,
+            )?,
+            Default::default(),
+        )?;
+        let mut app = TestApplication::new(
+            Args::default(),
+            config,
+            loader,
+            workspace::trust::WorkspaceTrust::fully_trusted(loader::workspace_trust_dir()),
+        )?;
+        app.editor.theme = theme::Theme::from(toml::from_str::<toml::Value>(
+            r##"
+            "ui.text" = "#ffffff"
+            "comment" = "#00ff00"
+            "string" = "#ff00ff"
+        "##,
+        )?);
+        // The unchanged opening delimiter is outside the displayed diff context.
+        let prefix = format!("/*\n{}", "unchanged\n".repeat(12));
+        let request = HistoricalReviewRequest::comparison(
+            &app.editor,
+            "example.rs".into(),
+            ".".into(),
+            "test".into(),
+            vcs::Comparison {
+                before: format!("{prefix}λ old\n*/\n").into_bytes(),
+                after: format!("{prefix}*/\nlet value = \"λ new\";\n").into_bytes(),
+            },
+        );
+        let mut preview: HistoricalReviewPreview<u8, u8> =
+            HistoricalReviewPreview::new(|item| Some(*item), move |_, _| Ok(request.clone()));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while preview.snapshot.is_none() {
+                render(&mut preview, 1, &mut app);
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await?;
+        let surface = render(&mut preview, 1, &mut app);
+        let position = |needle: &str| {
+            surface
+                .content
+                .chunks(80)
+                .enumerate()
+                .find_map(|(y, row)| {
+                    let text: String = row.iter().map(|cell| cell.symbol()).collect();
+                    text.find(needle)
+                        .map(|byte| (text[..byte].chars().count() as u16, y as u16))
+                })
+                .unwrap_or_else(|| panic!("missing {needle}"))
+        };
+        let (x, y) = position("λ old");
+        assert_eq!(surface[(x, y)].fg, view::graphics::Color::Rgb(0, 255, 0));
+        let (x, y) = position("λ new");
+        assert_eq!(surface[(x, y)].fg, view::graphics::Color::Rgb(255, 0, 255));
         Ok(())
     }
 }

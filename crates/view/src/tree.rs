@@ -1,6 +1,7 @@
 //! Editor split layout adapter. Structural changes remain owned by `Editor`.
 use crate::{graphics::Rect, View, ViewId};
-pub use pane_layout::{Dimension, Direction, Layout};
+use pane_layout::SplitStrategy;
+pub use pane_layout::{Dimension, Direction, Layout, LayoutSnapshot};
 pub type SplitSizes = pane_layout::SplitSizes<ViewId>;
 pub type Traverse<'a> = pane_layout::Traverse<'a, ViewId, View>;
 
@@ -24,14 +25,11 @@ pub struct Tree {
     layout: pane_layout::Tree<ViewId, View>,
 }
 impl Tree {
-    pub(crate) fn new(area: Rect) -> Self {
-        Self {
-            layout: pane_layout::Tree::with_minimum_size(
-                area,
-                Self::MIN_PANE_WIDTH,
-                Self::MIN_PANE_HEIGHT,
-            ),
-        }
+    pub(crate) fn new(area: Rect, strategy: SplitStrategy) -> Self {
+        let mut layout =
+            pane_layout::Tree::with_minimum_size(area, Self::MIN_PANE_WIDTH, Self::MIN_PANE_HEIGHT);
+        layout.set_split_strategy(strategy);
+        Self { layout }
     }
     pub fn focus(&self) -> ViewId {
         self.layout.focus()
@@ -42,8 +40,8 @@ impl Tree {
     pub(crate) fn insert(&mut self, view: View) -> ViewId {
         self.layout.insert(view)
     }
-    pub(crate) fn split(&mut self, view: View, layout: Layout) -> ViewId {
-        self.layout.split(view, layout)
+    pub(crate) fn split(&mut self, view: View, direction: Direction) -> ViewId {
+        self.layout.split_in_direction(view, direction)
     }
     pub(crate) fn remove(&mut self, id: ViewId) {
         self.layout.remove(id);
@@ -74,6 +72,9 @@ impl Tree {
     }
     pub fn recalculate(&mut self) {
         self.layout.recalculate();
+    }
+    pub(crate) fn set_split_strategy(&mut self, strategy: SplitStrategy) {
+        self.layout.set_split_strategy(strategy);
     }
     pub fn traverse(&self) -> Traverse<'_> {
         self.layout.traverse()
@@ -108,6 +109,19 @@ impl Tree {
     }
     pub fn split_sizes(&self) -> SplitSizes {
         self.layout.split_sizes()
+    }
+    pub fn snapshot<T>(
+        &self,
+        capture: impl FnMut(&View) -> Option<T>,
+    ) -> Option<LayoutSnapshot<T>> {
+        self.layout.snapshot(capture)
+    }
+    pub(crate) fn restore_snapshot<T, U>(
+        &mut self,
+        snapshot: LayoutSnapshot<T>,
+        restore: impl FnMut(T) -> Option<(View, U)>,
+    ) -> Vec<(ViewId, U)> {
+        self.layout.restore_snapshot(snapshot, restore)
     }
     pub(crate) fn restore_split_sizes(&mut self, sizes: SplitSizes) {
         self.layout.restore_split_sizes(sizes);

@@ -38,7 +38,7 @@
 | concerto | ✓ | ✓ | ✓ |  |  |  |  |
 | cpon | ✓ |  | ✓ |  |  |  |  |
 | cpp | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | `clangd` |
-| cross-config | ✓ | ✓ |  |  | ✓ | ✓ | first available: `tombi` → `taplo` |
+| cross-config | ✓ | ✓ |  |  | ✓ | ✓ | first available: `taplo` → `tombi` |
 | crystal | ✓ | ✓ | ✓ | ✓ | ✓ |  | `crystalline`, `ameba-ls` |
 | css | ✓ | ✓ | ✓ |  | ✓ | ✓ | `vscode-css-language-server` |
 | csv | ✓ |  |  |  |  |  |  |
@@ -46,6 +46,7 @@
 | cylc | ✓ | ✓ | ✓ |  |  |  |  |
 | cython | ✓ |  | ✓ | ✓ |  | ✓ |  |
 | d | ✓ | ✓ | ✓ |  |  |  | `serve-d` |
+| d2 | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ |  |
 | dart | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | `dart` |
 | dbml | ✓ |  |  |  |  |  |  |
 | debian | ✓ |  |  |  |  |  | `debian-lsp` |
@@ -92,7 +93,7 @@
 | gherkin | ✓ |  |  |  |  |  | `cucumber-language-server` |
 | ghostty | ✓ |  |  |  |  |  | `ghostty-ls` |
 | git-attributes | ✓ |  |  |  |  |  |  |
-| git-cliff-config | ✓ | ✓ |  |  | ✓ | ✓ | first available: `tombi` → `taplo` |
+| git-cliff-config | ✓ | ✓ |  |  | ✓ | ✓ | first available: `taplo` → `tombi` |
 | git-commit | ✓ | ✓ |  |  |  |  | `commit-lsp` |
 | git-config | ✓ | ✓ |  | ✓ |  |  |  |
 | git-ignore | ✓ |  |  |  |  |  |  |
@@ -110,6 +111,7 @@
 | go-format-string | ✓ |  |  |  | ✓ |  |  |
 | godot-resource | ✓ | ✓ |  | ✓ |  |  |  |
 | gomod | ✓ |  |  |  |  |  | `gopls` |
+| goose | ✓ | ✓ | ✓ | ✓ | ✓ |  | `goose` |
 | gotmpl | ✓ |  |  |  |  |  | `gopls` |
 | gowork | ✓ |  |  |  |  |  | `gopls` |
 | gpr | ✓ |  |  |  |  |  | `ada_language_server` |
@@ -129,7 +131,7 @@
 | hocon | ✓ | ✓ | ✓ |  |  |  |  |
 | hoon | ✓ |  |  |  |  |  |  |
 | hosts | ✓ |  |  |  |  |  |  |
-| html | ✓ | ✓ | ✓ |  | ✓ | ✓ | first available: `vscode-html-language-server` → `superhtml` |
+| html | ✓ | ✓ | ✓ |  | ✓ | ✓ | first available: `vscode-html-language-server` → `superhtml`, `emmet-language-server` |
 | htmldjango | ✓ |  |  |  |  |  | `djlsp`, first available: `vscode-html-language-server` → `superhtml` |
 | hurl | ✓ | ✓ | ✓ |  |  |  |  |
 | hy | ✓ |  |  |  |  |  | `hyuga` |
@@ -143,7 +145,7 @@
 | java | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | `jdtls` |
 | javascript | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | first available: `tsc` → `typescript-language-server` → `vtsls` |
 | jinja | ✓ |  |  |  |  |  |  |
-| jjconfig | ✓ | ✓ | ✓ |  |  | ✓ | first available: `tombi` → `taplo` |
+| jjconfig | ✓ | ✓ | ✓ |  |  | ✓ | first available: `taplo` → `tombi` |
 | jjdescription | ✓ |  |  |  |  |  |  |
 | jjrevset | ✓ |  |  |  |  |  |  |
 | jjtemplate | ✓ |  |  |  |  |  |  |
@@ -180,7 +182,7 @@
 | luap | ✓ |  |  |  |  |  |  |
 | luau | ✓ | ✓ | ✓ |  |  |  | `luau-lsp` |
 | mail | ✓ | ✓ |  |  | ✓ |  |  |
-| make | ✓ |  | ✓ |  |  | ✓ |  |
+| make | ✓ |  | ✓ |  | ✓ | ✓ |  |
 | markdoc | ✓ |  |  |  |  |  | `markdoc-ls` |
 | markdown | ✓ |  |  | ✓ |  | ✓ | first available: `marksman` → `markdown-oxide`, `rumdl` |
 | markdown-rustdoc | ✓ |  |  |  |  | ✓ |  |
@@ -191,7 +193,7 @@
 | meson | ✓ |  | ✓ |  |  | ✓ | `mesonlsp` |
 | metamath | ✓ |  |  | ✓ |  |  | `mm-lsp-server` |
 | mint |  |  |  |  |  |  | `mint` |
-| miseconfig | ✓ | ✓ | ✓ |  |  | ✓ | first available: `tombi` → `taplo` |
+| miseconfig | ✓ | ✓ | ✓ |  |  | ✓ | first available: `taplo` → `tombi` |
 | mojo | ✓ | ✓ | ✓ |  |  |  | `pixi` |
 | moonbit | ✓ | ✓ | ✓ | ✓ |  |  | `moonbit-lsp` |
 | move | ✓ |  | ✓ |  |  |  |  |
@@ -203,7 +205,7 @@
 | nickel | ✓ |  | ✓ |  |  |  | `nls` |
 | nim | ✓ | ✓ | ✓ |  | ✓ |  | `nimlangserver` |
 | nix | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | first available: `nixd` → `nil` |
-| nu | ✓ | ✓ | ✓ |  |  | ✓ | `nu`, `nu-lint` |
+| nu | ✓ | ✓ | ✓ |  | ✓ | ✓ | `nu`, `nu-lint` |
 | nunjucks | ✓ |  |  |  |  |  |  |
 | ocaml | ✓ | ✓ | ✓ |  | ✓ | ✓ | `ocamllsp` |
 | ocaml-interface | ✓ |  |  |  |  | ✓ | `ocamllsp` |
@@ -259,7 +261,7 @@
 | rshtml | ✓ | ✓ |  |  |  |  | `rshtml-analyzer`, first available: `vscode-html-language-server` → `superhtml` |
 | rst | ✓ |  |  | ✓ |  |  | `esbonio` |
 | ruby | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | first available: `ruby-lsp` → `solargraph` |
-| rust | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | `rust-analyzer` |
+| rust | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | first available: `rust-analyzer` → `rust-glancer` |
 | rust-format-args | ✓ |  |  |  |  |  |  |
 | rust-format-args-macro | ✓ | ✓ | ✓ |  | ✓ |  |  |
 | sage | ✓ | ✓ |  |  |  | ✓ |  |
@@ -285,6 +287,7 @@
 | starlark | ✓ | ✓ | ✓ |  | ✓ | ✓ | `starpls`, `buck2` |
 | strace | ✓ |  |  |  |  |  |  |
 | strictdoc | ✓ |  |  | ✓ |  |  |  |
+| structurizr | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | `strz` |
 | styx | ✓ | ✓ | ✓ |  | ✓ |  | `styx` |
 | supercollider | ✓ |  |  |  |  | ✓ |  |
 | svelte | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | `svelteserver` |
@@ -307,9 +310,9 @@
 | tlaplus | ✓ |  |  |  |  |  |  |
 | todotxt | ✓ |  |  |  |  |  |  |
 | tolk | ✓ |  | ✓ |  |  |  |  |
-| toml | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | first available: `tombi` → `taplo` |
+| toml | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | first available: `taplo` → `tombi` |
 | tql | ✓ |  | ✓ |  |  |  |  |
-| tsq | ✓ |  |  |  | ✓ | ✓ | `ts_query_ls` |
+| tsq | ✓ | ✓ |  |  | ✓ | ✓ | `ts_query_ls` |
 | tsx | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | first available: `tsc` → `typescript-language-server` → `vtsls` |
 | twig | ✓ | ✓ |  |  |  |  |  |
 | typescript | ✓ | ✓ | ✓ | ✓ | ✓ | ✓ | first available: `tsc` → `typescript-language-server` → `vtsls` |

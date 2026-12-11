@@ -49,18 +49,12 @@ impl Fixture {
     }
 
     fn context(&mut self) -> Context<'_> {
-        Context {
-            config: term::config::Context {
-                current: &self.config,
-                updates: &self.updates,
-            },
-            editor: &mut self.app.editor,
-            interaction: &mut self.app.interaction,
-            jobs: &mut self.jobs,
-            scroll: None,
-            image_picker: None,
-            is_cursor_owner: false,
-        }
+        super::helpers::component_context(
+            &mut self.app,
+            &self.config,
+            &self.updates,
+            &mut self.jobs,
+        )
     }
 
     fn key(&mut self, component: &mut impl Component, key: &str) -> EventResult {
@@ -74,6 +68,31 @@ fn consumed(result: EventResult) {
 
 fn closes(result: EventResult) {
     assert!(matches!(result, EventResult::Consumed(Some(_))));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn native_editing_keys_work_in_picker_and_command_inputs() -> anyhow::Result<()> {
+    use super::helpers::{keys, screen};
+
+    let mut app = AppBuilder::new().build()?;
+    for open in ["<space>b", ":"] {
+        keys(&mut app, open).await?;
+        keys(&mut app, "discard keep<A-left><Cmd-backspace>").await?;
+        let rendered = screen(&app);
+        assert!(rendered.contains("keep"), "{open}");
+        assert!(!rendered.contains("discard"), "{open}");
+
+        keys(&mut app, "<Cmd-right> tail<Cmd-left><A-right>X").await?;
+        assert!(screen(&app).contains("keepX tail"), "{open}");
+        keys(&mut app, "<C-home><C-del><C-end><C-backspace>done").await?;
+        let rendered = screen(&app);
+        assert!(!rendered.contains("keepX"), "{open}");
+        assert!(!rendered.contains("tail"), "{open}");
+        assert!(rendered.contains("done"), "{open}");
+        keys(&mut app, "<esc>").await?;
+    }
+    assert!(app.close().await.is_empty());
+    Ok(())
 }
 
 #[derive(Clone, PartialEq)]
@@ -124,6 +143,7 @@ async fn prompt_actions_preserve_unicode_typing_paste_and_callback_order() -> an
     consumed(prompt.handle_event(&Event::Paste("🙂".into()), &mut fixture.context()));
     assert!(!prompt.has_pending_keys());
     assert_eq!(prompt.line(), "🙂界x");
+    assert!(matches!(events.borrow().last(), Some((line, PromptEvent::Update)) if line == "🙂界x"));
     closes(fixture.key(&mut prompt, "C-space"));
     assert_eq!(prompt.line(), "🙂界x"); // The closing action ends the sequence.
     assert!(

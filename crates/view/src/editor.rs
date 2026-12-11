@@ -9,15 +9,21 @@ mod display;
 mod document_settings;
 mod document_store;
 mod documents;
-use document_store::Documents;
+pub use document_store::Documents;
+pub use documents::{FileLoader, LoadedFile};
 pub use text_layout::DisplayPosition;
 mod editing;
+mod file_history;
 mod filesystem;
 pub(crate) use filesystem::ExistingTarget;
 pub use filesystem::FileOperation;
 mod input;
 mod language_servers;
 mod mode;
+mod persistence;
+mod persistent_undo;
+mod prompt_history;
+pub(crate) use prompt_history::{PromptHistory, PromptInput};
 mod saves;
 mod search;
 mod snippet;
@@ -28,6 +34,8 @@ pub use search::{
 pub use snippet::SnippetNavigation;
 mod registers;
 mod reload;
+mod session;
+pub use session::{TextPosition, ViewSnapshot};
 #[cfg(test)]
 pub(crate) mod tests;
 mod viewport;
@@ -89,15 +97,19 @@ pub struct Editor {
     mode: Mode,
     pub tree: Tree,
     pub documents: Documents,
+    file_history: Option<file_history::FileHistory>,
+    undo_store: Option<persistent_undo::UndoStore>,
 
     writes: WriteQueue,
     saves: crate::save::Operations,
+    pub(crate) activities: crate::activity::Activities,
     file_operation: event::TaskController,
     file_operation_revision: u64,
 
     pub registers: Registers,
     pub(crate) language_servers: crate::language_servers::Registry,
     pub(crate) diagnostics: LspDiagnostics,
+    pub(crate) pull_diagnostics: crate::features::diagnostics::pull::PullDiagnosticResults,
     pub diff_providers: DiffProviderRegistry,
 
     pub(crate) debugger: crate::debugger::DebuggerState,
@@ -149,6 +161,7 @@ pub enum EditorEvent {
     ConfigEvent(ConfigEvent),
     ReloadConfirmation(crate::features::auto_reload::ReloadRequest),
     WorkspaceTrust(crate::features::workspace_trust::TrustRequest),
+    WorkspaceEditConfirmation(crate::workspace_edit::confirmation::ConfirmationRequest),
     SignatureHelp(crate::features::signature_help::SignatureHelpUpdate),
     Hover(crate::features::hover::HoverUpdate),
     BlameDetails(crate::features::blame::BlameDetailsUpdate),
@@ -171,15 +184,19 @@ enum ThemeAction {
     Preview,
 }
 
-#[derive(Debug, Copy, Clone)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum Action {
     Load,
     Replace,
-    HorizontalSplit,
-    VerticalSplit,
+    Split(tree::Direction),
 }
 
 impl Action {
+    #[allow(non_upper_case_globals)]
+    pub const HorizontalSplit: Self = Self::Split(tree::Direction::Down);
+    #[allow(non_upper_case_globals)]
+    pub const VerticalSplit: Self = Self::Split(tree::Direction::Right);
+
     /// Whether to align the view to the cursor after executing this action
     pub fn align_view(&self, view: &View, new_doc: DocumentId) -> bool {
         !matches!((self, view.doc == new_doc), (Action::Load, false))
@@ -205,6 +222,7 @@ impl Editor {
         mut handlers: Handlers,
         workspace_trust: WorkspaceTrust,
     ) -> Self {
+        handlers.bind_document_hooks();
         let language_servers = crate::language_servers::Registry::new(syn_loader.clone());
         let conf = config.load();
         let auto_pairs = (&conf.auto_pairs).into();
@@ -219,7 +237,7 @@ impl Editor {
         // Initialize file watcher and diff providers
         let workspace = workspace::ResolvedWorkspace::current();
         let file_watcher = Watcher::new(&conf.files.watch, &workspace, handlers.callbacks.clone());
-        let diff_providers = DiffProviderRegistry::default();
+        let diff_providers = DiffProviderRegistry::with_workspace_trust(workspace_trust.clone());
 
         // The frontend refines this area with its remaining application chrome.
         area.height = area
@@ -228,15 +246,19 @@ impl Editor {
 
         Self {
             mode: Mode::Normal,
-            tree: Tree::new(area),
+            tree: Tree::new(area, conf.splits.strategy),
             documents: Documents::new(),
+            file_history: None,
+            undo_store: None,
             writes: WriteQueue::default(),
             saves: crate::save::Operations::default(),
+            activities: crate::activity::Activities::default(),
             file_operation: event::TaskController::default(),
             file_operation_revision: 0,
             theme: theme_loader.default_theme(),
             language_servers,
             diagnostics: LspDiagnostics::new(),
+            pull_diagnostics: Default::default(),
             diff_providers,
             debugger: crate::debugger::DebuggerState::default(),
             syn_loader,
@@ -472,7 +494,16 @@ impl Editor {
         path: Option<P>,
         force: bool,
     ) -> anyhow::Result<()> {
-        let path = path.map(|path| path.into());
+        self.save_with_activity(doc_id, path.map(Into::into), force, None)
+    }
+
+    pub(crate) fn save_with_activity(
+        &mut self,
+        doc_id: DocumentId,
+        path: Option<PathBuf>,
+        force: bool,
+        activity: Option<crate::activity::ActivityGuard>,
+    ) -> anyhow::Result<()> {
         let target = path
             .as_deref()
             .or_else(|| self.document(doc_id).and_then(|doc| doc.path()));
@@ -480,7 +511,9 @@ impl Editor {
             !target.is_some_and(|path| self.file_writes_blocked(path)),
             "File is being changed by another operation; try saving again when it finishes"
         );
+        let undo_store = self.undo_store.clone();
         let doc = doc_mut!(self, &doc_id);
+        let undo = undo_store.and_then(|store| Some((store, doc.buffer.undo_snapshot()?)));
         // the path that will be written: the override, else the document's own path
         let save_path = path.clone().or_else(|| doc.path().map(ToOwned::to_owned));
         // Save-as completion can change the document's identity too. Reserve
@@ -507,7 +540,16 @@ impl Editor {
             .as_deref()
             .is_some_and(|path| self.file_watcher.is_watching(path));
         let future = async move {
+            let _activity = activity;
             let res = doc_save_future.await;
+            if let (Ok(event), Some((store, history))) = (&res, undo) {
+                let path = event.path.clone();
+                let text = event.text.clone();
+                let time = event.save_time;
+                let _ =
+                    tokio::task::spawn_blocking(move || store.write(&path, &text, time, history))
+                        .await;
+            }
             if !watched && let Ok(event) = &res {
                 handler.file_changed(
                     event.path.clone(),
@@ -562,6 +604,7 @@ impl Editor {
         }
 
         let prev_id = self.tree.focus();
+        self.remember_file_position(self.tree.get(prev_id).document_id(), prev_id);
         self.tree.set_focus(view_id);
         doc_mut!(self).mark_as_focused();
 
@@ -644,8 +687,9 @@ impl Editor {
         let doc = self.completion_presentation(doc);
         let text = doc.text().slice(..);
         let cursor = doc.selection(view.id).primary().cursor(text);
-        if let Some(mut pos) = view.screen_coords_at_pos(doc, cursor) {
-            let inner = view.inner_area(doc);
+        let layout = view.layout_presented(doc, None);
+        if let Some(mut pos) = layout.display_position_at_pos(cursor) {
+            let inner = layout.viewport;
             pos.col += inner.x as usize;
             pos.row += inner.y as usize;
             let cursorkind = self.mode.cursor_shape(&config.cursor.shape);
@@ -699,6 +743,9 @@ impl Editor {
                 }
                 EditorEvent::WorkspaceTrust(request) if !request.is_current(self) => {
                     crate::features::workspace_trust::dismiss_request(self, request)
+                }
+                EditorEvent::WorkspaceEditConfirmation(request) if !request.is_current(self) => {
+                    request.resolve(self, false);
                 }
                 _ => return Some(update),
             }
@@ -786,6 +833,9 @@ impl Editor {
         if let Some(reservation) = &event.reservation {
             reservation.release();
         }
+        self.events()
+            .dispatch(crate::events::DocumentDidSave { write: event })
+            .report_to(self.status_sender());
     }
 
     /// Debugger sessions and breakpoints owned by this editor.
@@ -806,16 +856,14 @@ impl Editor {
     pub fn refresh_vcs_watches(&mut self) {
         use crate::file_watcher::Demand;
         let watch_vcs = self.config().files.watch.watch_vcs;
-        let mut workspace = Demand::default();
+        let mut repositories = Vec::new();
         if watch_vcs {
             let root = self.workspace.root();
             let trusted = self
                 .workspace_trust
                 .query(root, workspace::trust::TrustQuery::Git)
                 .is_trusted();
-            let watches = self.diff_providers.repository_watches(root, trusted);
-            workspace.metadata = watches.paths;
-            workspace.files = watches.files;
+            repositories.push((root.to_owned(), trusted));
         }
         let documents = self
             .documents
@@ -839,14 +887,22 @@ impl Editor {
                         .workspace_trust
                         .query(root, workspace::trust::TrustQuery::Git)
                         .is_trusted();
-                    let watches = self.diff_providers.repository_watches(path, trusted);
-                    workspace.metadata.extend(watches.paths);
-                    workspace.files.extend(watches.files);
+                    repositories.push((path.to_owned(), trusted));
                 }
                 (doc.id(), demand)
             })
             .filter(|(_, demand)| !demand.is_empty())
             .collect();
+        let watches = self.diff_providers.repository_watches_for_paths(
+            repositories
+                .iter()
+                .map(|(path, trusted)| (path.as_path(), *trusted)),
+        );
+        let workspace = Demand {
+            metadata: watches.paths,
+            files: watches.files,
+            ..Demand::default()
+        };
         self.file_watcher.set_document_demands(workspace, documents);
     }
 
@@ -886,7 +942,7 @@ impl Editor {
         self.quicklist.replace(entries);
     }
 
-    /// Appends a view's location, preserving its exact selection.
+    /// Appends one quicklist entry per selection, in document order.
     pub fn add_to_quicklist(&mut self, view_id: ViewId) {
         let view = self.tree.get(view_id);
         let doc = &self.documents[&view.doc];
@@ -894,10 +950,12 @@ impl Editor {
             || QuicklistTarget::Document(doc.id()),
             |path| QuicklistTarget::Path(path.to_owned()),
         );
-        self.quicklist.push(QuicklistEntry {
-            target,
-            position: QuicklistPosition::Selection(doc.selection(view_id).clone()),
-        });
+        for &range in doc.selection(view_id) {
+            self.quicklist.push(QuicklistEntry {
+                target: target.clone(),
+                position: QuicklistPosition::Selection(range.into()),
+            });
+        }
     }
 
     pub fn jump_next_quicklist(&mut self, view_id: ViewId, count: usize, same_file: bool) -> bool {
@@ -909,33 +967,31 @@ impl Editor {
     }
 
     pub fn jump_forward(&mut self, view_id: ViewId, count: usize) {
-        if let Some((doc_id, selection)) = view_mut!(self, view_id).jumps.forward(count).cloned() {
+        if let Some((doc_id, selection)) = view_mut!(self, view_id)
+            .jumps
+            .forward(count, &self.documents)
+            .cloned()
+        {
             self.jump_to(view_id, doc_id, selection);
         }
     }
 
     pub fn jump_backward(&mut self, view_id: ViewId, count: usize) {
         let view = view_mut!(self, view_id);
-        let doc = doc_mut!(self, &view.doc);
-        // `backward` may push the current selection (valid at the document's
-        // current revision) onto the jumplist. Sync first so the view's
-        // `doc_revisions` matches, otherwise that entry would be left ahead of
-        // it and a later sync would map it out of bounds.
-        view.sync_changes(doc);
-        if let Some((doc_id, selection)) = view.jumps.backward(view_id, doc, count).cloned() {
+        let doc = &self.documents[&view.doc];
+        if let Some((doc_id, selection)) = view
+            .jumps
+            .backward(view_id, doc, count, &self.documents)
+            .cloned()
+        {
             self.jump_to(view_id, doc_id, selection);
         }
     }
 
-    fn jump_to(&mut self, view_id: ViewId, dest_doc_id: DocumentId, mut selection: Selection) {
+    fn jump_to(&mut self, view_id: ViewId, dest_doc_id: DocumentId, selection: Selection) {
         let view = view_mut!(self, view_id);
         let old_doc_id = view.doc;
         if old_doc_id != dest_doc_id {
-            let new_doc = doc_mut!(self, &dest_doc_id);
-            if let Some(transaction) = view.changes_to_sync(new_doc) {
-                let text = new_doc.text().slice(..);
-                selection = selection.map(transaction.changes()).ensure_invariants(text);
-            }
             self.replace_document_in_view(view_id, dest_doc_id);
             self.events()
                 .clone()
@@ -946,7 +1002,8 @@ impl Editor {
                 })
                 .report_to(self.status_sender());
         }
-        let (view, doc) = current!(self);
+        let view = self.tree.get(view_id);
+        let doc = doc_mut!(self, &view.doc);
         doc.set_selection(view_id, selection);
         view.ensure_cursor_in_view_center(doc, self.config.load().scroll.padding);
     }
@@ -1021,7 +1078,7 @@ impl Editor {
         let selection = match &entry.position {
             QuicklistPosition::None => return true,
             QuicklistPosition::Selection(selection) => {
-                selection.clone().ensure_invariants(text.slice(..))
+                crate::quicklist::clamp_selection(selection, text.slice(..))
             }
             QuicklistPosition::LineRange { start, end } => {
                 if *start >= text.len_lines(stdx::rope::LINE_TYPE) {
@@ -1032,7 +1089,10 @@ impl Editor {
                 }
                 Selection::single(
                     text.line_to_char_idx(*start),
-                    text.line_to_char_idx((*end + 1).min(text.len_lines(stdx::rope::LINE_TYPE))),
+                    text.line_to_char_idx(
+                        end.saturating_add(1)
+                            .min(text.len_lines(stdx::rope::LINE_TYPE)),
+                    ),
                 )
             }
             QuicklistPosition::LineColRange {
@@ -1049,12 +1109,16 @@ impl Editor {
                     });
                     return false;
                 }
-                Selection::single(
-                    text.line_to_char_idx(*start_line)
-                        .saturating_add(*start_col),
-                    text.line_to_char_idx(*end_line).saturating_add(*end_col),
-                )
-                .ensure_invariants(text.slice(..))
+                let position = |line, column| {
+                    text.line_to_char_idx(line).saturating_add(column).min(
+                        editor_core::line_ending::line_end_char_index(&text.slice(..), line),
+                    )
+                };
+                let selection = Selection::single(
+                    position(*start_line, *start_col),
+                    position(*end_line, *end_col),
+                );
+                crate::quicklist::clamp_selection(&selection, text.slice(..))
             }
             QuicklistPosition::LspRange {
                 range,
@@ -1072,7 +1136,7 @@ impl Editor {
         let scrolloff = self.config.load().scroll.padding;
         let target_view_id = match action {
             Action::Replace | Action::Load => view_id,
-            Action::HorizontalSplit | Action::VerticalSplit => self.tree.focus(),
+            Action::Split(_) => self.tree.focus(),
         };
         let view = view_mut!(self, target_view_id);
         let doc = doc_mut!(self, &doc_id);

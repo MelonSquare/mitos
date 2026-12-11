@@ -25,6 +25,7 @@ mod index;
 mod stage;
 mod stash;
 mod unstage;
+mod worker;
 pub use stash::{StashEntry, StashFile, StashLayer};
 
 pub use crate::repository::GitRepository;
@@ -70,7 +71,7 @@ enum Operation {
     File {
         kind: FileOperation,
         paths: Vec<PathBuf>,
-        unborn: bool,
+        unstage_tree: Option<gix::ObjectId>,
     },
     Stash,
     Apply {
@@ -160,6 +161,11 @@ impl PreparedOperation {
             {
                 return Ok(None);
             }
+            if let Operation::Repository(operation) = &self.operation
+                && operation.requires_git_hooks(&self.repository)?
+            {
+                return Ok(Some(self));
+            }
             match &self.operation {
                 Operation::Repository(RepositoryOperation::CreateBranch { name }) => {
                     self.create_branch(name)?;
@@ -179,6 +185,14 @@ impl PreparedOperation {
                 }
                 Operation::Repository(RepositoryOperation::RemoveWorktree { path }) => {
                     self.remove_worktree(path)?;
+                    return Ok(None);
+                }
+                Operation::Repository(RepositoryOperation::LockWorktree { path }) => {
+                    self.set_worktree_lock(path, true)?;
+                    return Ok(None);
+                }
+                Operation::Repository(RepositoryOperation::UnlockWorktree { path }) => {
+                    self.set_worktree_lock(path, false)?;
                     return Ok(None);
                 }
                 _ => {}
@@ -207,15 +221,15 @@ impl PreparedOperation {
             Operation::File {
                 kind: FileOperation::Unstage,
                 paths,
-                unborn,
+                unstage_tree,
             } => {
-                if *unborn {
+                if let Some(tree) = unstage_tree {
                     command
-                        .args(["rm", "--cached", "--force", "--ignore-unmatch", "--"])
+                        .args(["reset", "--quiet", &tree.to_string(), "--"])
                         .args(paths.iter().map(literal_pathspec));
                 } else {
                     command
-                        .args(["reset", "--quiet", "HEAD", "--"])
+                        .args(["rm", "--cached", "--force", "--ignore-unmatch", "--"])
                         .args(paths.iter().map(literal_pathspec));
                 }
             }
@@ -303,12 +317,17 @@ impl GitRepository {
             watched.push(full);
         }
         let expected = self.stamp(watched);
+        let unstage_tree = if kind == FileOperation::Unstage && !repo.head()?.is_unborn() {
+            Some(crate::git::staged_base_tree(&repo)?)
+        } else {
+            None
+        };
         Ok(PreparedOperation {
             repository: self.clone(),
             operation: Operation::File {
                 kind,
                 paths,
-                unborn: repo.head()?.is_unborn(),
+                unstage_tree,
             },
             expected,
         })

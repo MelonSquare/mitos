@@ -114,12 +114,12 @@
   .
   [
     (long_identifier_or_op [
-      (long_identifier (identifier)* (identifier) @function)
-      (identifier) @function
+      (long_identifier (identifier)* (identifier) @function.call)
+      (identifier) @function.call
     ])
-    (typed_expression . (long_identifier_or_op (long_identifier (identifier)* . (identifier) @function)))
-    (dot_expression base: (_) @variable.other.member field: (_) @function)
-  ] @function)
+    (typed_expression . (long_identifier_or_op (long_identifier (identifier)* . (identifier) @function.call)))
+    (dot_expression base: (_) @variable.other.member field: (_) @function.call)
+  ] @function.call)
 
 ((infix_expression
   .
@@ -350,3 +350,11 @@
 
 ((identifier) @namespace
  (#any-of? @namespace "Array" "Async" "Directory" "File" "List" "Option" "Path" "Map" "Set" "Lazy" "Seq" "Task" "String" "Result" ))
+
+; A top-level colon in an interpolation hole starts a format specifier.
+(format_string_eval
+  (typecast_expression
+    ":" @string
+    (simple_type
+      (long_identifier
+        (identifier) @string))))

@@ -34,6 +34,30 @@ use view::{
     DocumentId, Editor,
 };
 
+/// Compile only when the search text or case mode changes, including invalid input.
+#[derive(Default)]
+pub(super) struct SearchPreview {
+    key: Option<(Arc<str>, bool)>,
+    query: Option<Arc<search::Search>>,
+}
+
+impl SearchPreview {
+    pub(super) fn query(
+        &mut self,
+        pattern: Arc<str>,
+        smart_case: bool,
+    ) -> Option<Arc<search::Search>> {
+        let key = (pattern, smart_case);
+        if self.key.as_ref() != Some(&key) {
+            self.query = (!key.0.is_empty())
+                .then(|| search::Search::new(&key.0, smart_case).ok().map(Arc::new))
+                .flatten();
+            self.key = Some(key);
+        }
+        self.query.clone()
+    }
+}
+
 /// Biggest file size to preview in bytes.
 pub const MAX_FILE_SIZE_FOR_PREVIEW: u64 = 10 * 1024 * 1024;
 
@@ -41,7 +65,7 @@ pub const MAX_FILE_SIZE_FOR_PREVIEW: u64 = 10 * 1024 * 1024;
 #[path = "syntax_preview_tests.rs"]
 mod syntax_preview_tests;
 
-#[derive(PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PathOrId<'a> {
     Id(DocumentId),
     Path(&'a Path),
@@ -80,15 +104,12 @@ pub enum ImagePreview {
         size: Size,
         image: Arc<PreparedImage>,
     },
-    Failed {
-        size: Size,
-    },
 }
 
 impl ImagePreview {
     fn size(&self) -> Size {
         match self {
-            Self::Loading { size, .. } | Self::Ready { size, .. } | Self::Failed { size } => *size,
+            Self::Loading { size, .. } | Self::Ready { size, .. } => *size,
         }
     }
 }
@@ -96,51 +117,8 @@ impl ImagePreview {
 // We don't store this enum in the cache so as to avoid lifetime constraints
 // from borrowing a document already opened in the editor.
 pub enum Preview<'picker, 'editor> {
-    Cached(&'picker mut CachedPreview),
+    Cached(&'picker CachedPreview),
     EditorDocument(&'editor Document),
-}
-
-impl Preview<'_, '_> {
-    fn document(&self) -> Option<&Document> {
-        match self {
-            Preview::EditorDocument(doc) => Some(doc),
-            Preview::Cached(CachedPreview::Document(doc)) => Some(doc),
-            _ => None,
-        }
-    }
-
-    fn dir_content(&self) -> Option<&Vec<(PathBuf, bool)>> {
-        match self {
-            Preview::Cached(CachedPreview::Directory(dir_content)) => Some(dir_content),
-            _ => None,
-        }
-    }
-
-    fn image(&mut self) -> Option<&mut ImagePreview> {
-        match self {
-            Preview::Cached(CachedPreview::Image(image)) => Some(image.as_mut()),
-            _ => None,
-        }
-    }
-
-    /// Alternate text to show for the preview.
-    fn placeholder(&self) -> &str {
-        match self {
-            Self::EditorDocument(_) => "<Invalid file location>",
-            Self::Cached(preview) => match &**preview {
-                CachedPreview::Document(_) => "<Invalid file location>",
-                CachedPreview::Directory(_) => "<Invalid directory location>",
-                CachedPreview::Image(image) => match &**image {
-                    ImagePreview::Loading { .. } => "<Loading image>",
-                    ImagePreview::Ready { .. } => "<Rendering image>",
-                    ImagePreview::Failed { .. } => "<Image preview unavailable>",
-                },
-                CachedPreview::Binary => "<Binary file>",
-                CachedPreview::LargeFile => "<File too large to preview>",
-                CachedPreview::NotFound => "<File not found>",
-            },
-        }
-    }
 }
 
 #[derive(Default)]
@@ -425,210 +403,183 @@ impl FilePreview {
     }
 
     pub(super) fn cached<'preview, 'editor>(
-        &'preview mut self,
+        &'preview self,
         editor: &'editor Editor,
         (target, range): FileLocation<'_>,
     ) -> Option<(Preview<'preview, 'editor>, Option<(usize, usize)>)> {
-        let path = match target {
-            PathOrId::Id(id) => {
-                let doc = editor.document(id)?;
-                if !doc.is_binary() {
-                    return Some((Preview::EditorDocument(doc), range));
-                }
-                doc.path()?
-            }
-            PathOrId::Path(path) => {
-                if let Some(doc) = open_text_document(editor, path) {
-                    return Some((Preview::EditorDocument(doc), range));
-                }
-                path
-            }
-        };
-        self.preview_cache
-            .get_mut(path)
-            .map(|entry| (Preview::Cached(&mut entry.preview), range))
+        match resolve_target(editor, target)? {
+            PathOrId::Id(id) => Some((Preview::EditorDocument(editor.document(id)?), range)),
+            PathOrId::Path(path) => self
+                .preview_cache
+                .get(path)
+                .map(|entry| (Preview::Cached(&entry.preview), range)),
+        }
     }
 
-    pub(super) fn get<'preview, 'editor, T: 'static + Send + Sync, D: 'static + Send + Sync>(
-        &'preview mut self,
-        editor: &'editor Editor,
-        (path_or_id, range): FileLocation<'_>,
+    /// Prepare the selected file. Rendering reads only through `cached`.
+    pub(super) fn prepare<T: 'static + Send + Sync, D: 'static + Send + Sync>(
+        &mut self,
+        editor: &Editor,
+        target: PathOrId<'_>,
         jobs: &crate::job::Jobs,
         image_picker: Option<&ratatui_image::picker::Picker>,
         image_size: Size,
-    ) -> Option<(Preview<'preview, 'editor>, Option<(usize, usize)>)> {
+    ) {
         self.image_cache
             .get_or_insert_with(|| jobs.image_cache.clone());
         self.receive_changes(editor);
-        let path_or_id = match path_or_id {
-            PathOrId::Id(id) => {
-                let Some(doc) = editor.documents.get(&id) else {
-                    self.cancel_loads(None);
-                    return None;
-                };
-                if doc.is_binary() {
-                    doc.path().map_or(PathOrId::Id(id), PathOrId::Path)
-                } else {
-                    PathOrId::Id(id)
-                }
-            }
-            path => path,
-        };
-        self.cancel_loads(match path_or_id {
-            PathOrId::Path(path) => Some((path, image_size)),
-            PathOrId::Id(_) => None,
+        let target = resolve_target(editor, target);
+        self.cancel_loads(match target {
+            Some(PathOrId::Path(path)) => Some((path, image_size)),
+            _ => None,
         });
-        match path_or_id {
-            PathOrId::Path(path) => {
-                if let Some(doc) = open_text_document(editor, path) {
-                    self.cancel_syntax_load(None);
-                    return Some((Preview::EditorDocument(doc), range));
-                }
+        let Some(PathOrId::Path(path)) = target else {
+            return;
+        };
+        let stamp = FileStamp::read(path);
+        let loader = editor.syn_loader.load();
+        let poll = &editor.config().files.reload.poll;
+        let writing = editor.file_is_writing(path);
+        if writing && !self.preview_cache.contains_key(path) {
+            return;
+        }
+        if !writing
+            && self.preview_cache.get(path).is_some_and(|entry| {
+                entry.invalidated
+                    || entry.stamp != stamp
+                    || matches!(&entry.preview, CachedPreview::Document(doc)
+                    if !std::ptr::eq(doc.syntax_loader(), loader.as_ref()))
+                    || (matches!(entry.preview, CachedPreview::Directory(_))
+                        && poll.enable
+                        && entry.checked.elapsed() >= Duration::from_millis(poll.interval.max(100)))
+            })
+            && !self.refresh_document(path, editor, FileStamp::read(path))
+        {
+            self.remove(path);
+        }
+        if matches!(self.preview_cache.get(path).map(|entry| &entry.preview), Some(CachedPreview::Image(image))
+            if image.size() != image_size || matches!(image.as_ref(), ImagePreview::Ready { image, .. }
+                if image_picker.is_some_and(|picker| !image.is_current(path, picker, image_size))))
+        {
+            self.remove(path);
+        }
+        if let Some((path, _)) = self.preview_cache.get_key_value(path) {
+            let path = Arc::clone(path);
+            self.highlight::<T, D>(path, jobs);
+            return;
+        }
 
-                let stamp = FileStamp::read(path);
-                let loader = editor.syn_loader.load();
-                let poll = &editor.config().files.reload.poll;
-                let writing = editor.file_is_writing(path);
-                if writing && !self.preview_cache.contains_key(path) {
-                    return None;
-                }
-                if !writing
-                    && self.preview_cache.get(path).is_some_and(|entry| {
-                        entry.invalidated
-                            || entry.stamp != stamp
-                            || matches!(&entry.preview, CachedPreview::Document(doc)
-                            if !std::ptr::eq(doc.syntax_loader(), loader.as_ref()))
-                            || (matches!(entry.preview, CachedPreview::Directory(_))
-                                && poll.enable
-                                && entry.checked.elapsed()
-                                    >= Duration::from_millis(poll.interval.max(100)))
-                    })
-                    && !self.refresh_document(path, editor, FileStamp::read(path))
-                {
-                    self.remove(path);
-                }
-                if matches!(self.preview_cache.get(path).map(|entry| &entry.preview), Some(CachedPreview::Image(image))
-                    if image.size() != image_size || matches!(image.as_ref(), ImagePreview::Ready { image, .. }
-                        if image_picker.is_some_and(|picker| !image.is_current(path, picker, image_size))))
-                {
-                    self.remove(path);
-                }
-                if self.preview_cache.contains_key(path) {
-                    let (path, _) = self.preview_cache.get_key_value(path).unwrap();
-                    let path = Arc::clone(path);
-                    self.highlight::<T, D>(path.clone(), jobs);
-                    let preview = self.preview_cache.get_mut(&path).unwrap();
-                    return Some((Preview::Cached(&mut preview.preview), range));
-                }
-
-                let path: Arc<Path> = path.into();
-                if let Some(image) = image_picker
-                    .and_then(|picker| cached_image(&jobs.image_cache, &path, picker, image_size))
-                {
-                    // Other images remain available in the shared, bounded cache.
-                    self.preview_cache
-                        .retain(|_, entry| !matches!(entry.preview, CachedPreview::Image(_)));
-                    self.preview_cache.insert(
-                        path.clone(),
-                        CacheEntry::new(
-                            &path,
-                            stamp,
-                            CachedPreview::Image(Box::new(ImagePreview::Ready {
+        let path: Arc<Path> = path.into();
+        if let Some(image) = image_picker
+            .and_then(|picker| cached_image(&jobs.image_cache, &path, picker, image_size))
+        {
+            // Other images remain available in the shared, bounded cache.
+            self.preview_cache
+                .retain(|_, entry| !matches!(entry.preview, CachedPreview::Image(_)));
+            self.preview_cache.insert(
+                path.clone(),
+                CacheEntry::new(
+                    &path,
+                    stamp,
+                    CachedPreview::Image(Box::new(ImagePreview::Ready {
+                        size: image_size,
+                        image,
+                    })),
+                ),
+            );
+            return;
+        }
+        let preview = std::fs::metadata(&path)
+            .and_then(|metadata| {
+                if metadata.is_dir() {
+                    let files =
+                        crate::ui::directory_content(&path, &editor.config().file_explorer)?;
+                    Ok(CachedPreview::Directory(files))
+                } else if metadata.is_file() {
+                    if metadata.len() > MAX_FILE_SIZE_FOR_PREVIEW {
+                        return Ok(CachedPreview::LargeFile);
+                    }
+                    let is_binary = std::fs::File::open(&path).and_then(|file| {
+                        let n = file.take(1024).read_to_end(&mut self.read_buffer)?;
+                        let bytes = &self.read_buffer[..n];
+                        let is_binary =
+                            crate::is_binary(bytes) || image::guess_format(bytes).is_ok();
+                        self.read_buffer.clear();
+                        Ok(is_binary)
+                    })?;
+                    if is_binary {
+                        return Ok(if image_picker.is_some() {
+                            CachedPreview::Image(Box::new(ImagePreview::Loading {
                                 size: image_size,
-                                image,
-                            })),
-                        ),
-                    );
-                    return Some((
-                        Preview::Cached(&mut self.preview_cache.get_mut(&path).unwrap().preview),
-                        range,
-                    ));
-                }
-                let preview = std::fs::metadata(&path)
-                    .and_then(|metadata| {
-                        if metadata.is_dir() {
-                            let files = crate::ui::directory_content(
-                                &path,
-                                &editor.config().file_explorer,
-                            )?;
-                            Ok(CachedPreview::Directory(files))
-                        } else if metadata.is_file() {
-                            if metadata.len() > MAX_FILE_SIZE_FOR_PREVIEW {
-                                return Ok(CachedPreview::LargeFile);
-                            }
-                            let is_binary = std::fs::File::open(&path).and_then(|file| {
-                                let n = file.take(1024).read_to_end(&mut self.read_buffer)?;
-                                let bytes = &self.read_buffer[..n];
-                                let is_binary =
-                                    crate::is_binary(bytes) || image::guess_format(bytes).is_ok();
-                                self.read_buffer.clear();
-                                Ok(is_binary)
-                            })?;
-                            if is_binary {
-                                return Ok(if image_picker.is_some() {
-                                    CachedPreview::Image(Box::new(ImagePreview::Loading {
-                                        size: image_size,
-                                        request: Arc::new(()),
-                                    }))
-                                } else {
-                                    CachedPreview::Binary
-                                });
-                            }
-                            let doc = Document::open_for_preview(
-                                &path,
-                                editor.config.clone(),
-                                editor.syn_loader.load_full(),
-                            )
-                            .or(Err(std::io::Error::new(
-                                std::io::ErrorKind::NotFound,
-                                "Cannot open document",
-                            )))?;
-                            Ok(CachedPreview::Document(Box::new(doc)))
+                                request: Arc::new(()),
+                            }))
                         } else {
-                            Err(std::io::Error::new(
-                                std::io::ErrorKind::NotFound,
-                                "Neither a dir, nor a file",
-                            ))
-                        }
-                    })
-                    .unwrap_or(CachedPreview::NotFound);
-                let request = match &preview {
-                    CachedPreview::Image(image) => match image.as_ref() {
-                        ImagePreview::Loading { request, .. } => Some(request.clone()),
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                if request.is_some() {
-                    // Decoded images and their terminal encodings can be much larger than the
-                    // files on disk. Keep only the active image preview while retaining the
-                    // existing cache behavior for text documents and directories.
-                    self.preview_cache
-                        .retain(|_, entry| !matches!(entry.preview, CachedPreview::Image(_)));
+                            CachedPreview::Binary
+                        });
+                    }
+                    let doc = Document::open_for_preview(
+                        &path,
+                        editor.config.clone(),
+                        editor.syn_loader.load_full(),
+                    )
+                    .or(Err(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        "Cannot open document",
+                    )))?;
+                    Ok(CachedPreview::Document(Box::new(doc)))
+                } else {
+                    Err(std::io::Error::new(
+                        std::io::ErrorKind::NotFound,
+                        "Neither a dir, nor a file",
+                    ))
                 }
-                self.preview_cache
-                    .insert(path.clone(), CacheEntry::new(&path, stamp, preview));
-                self.highlight::<T, D>(path.clone(), jobs);
-                if let Some(request) = request {
-                    self.image_task = Some(spawn_image_preview::<T, D>(
-                        jobs.sender(),
-                        jobs.image_cache.clone(),
-                        path.clone(),
-                        image_picker.unwrap().clone(),
-                        image_size,
-                        request,
-                    ));
-                }
-                Some((
-                    Preview::Cached(&mut self.preview_cache.get_mut(&path).unwrap().preview),
-                    range,
-                ))
-            }
-            PathOrId::Id(id) => {
-                let doc = editor.documents.get(&id).unwrap();
-                Some((Preview::EditorDocument(doc), range))
+            })
+            .unwrap_or(CachedPreview::NotFound);
+        let request = match &preview {
+            CachedPreview::Image(image) => match image.as_ref() {
+                ImagePreview::Loading { request, .. } => Some(request.clone()),
+                _ => None,
+            },
+            _ => None,
+        };
+        if request.is_some() {
+            // Decoded images and their terminal encodings can be much larger than the
+            // files on disk. Keep only the active image preview while retaining the
+            // existing cache behavior for text documents and directories.
+            self.preview_cache
+                .retain(|_, entry| !matches!(entry.preview, CachedPreview::Image(_)));
+        }
+        self.preview_cache
+            .insert(path.clone(), CacheEntry::new(&path, stamp, preview));
+        self.highlight::<T, D>(path.clone(), jobs);
+        if let Some(request) = request {
+            self.image_task = Some(spawn_image_preview::<T, D>(
+                jobs.sender(),
+                jobs.image_cache.clone(),
+                path.clone(),
+                image_picker.unwrap().clone(),
+                image_size,
+                request,
+            ));
+        }
+    }
+}
+
+/// Open text buffers are authoritative; binary buffers use their file preview.
+fn resolve_target<'a>(editor: &'a Editor, target: PathOrId<'a>) -> Option<PathOrId<'a>> {
+    match target {
+        PathOrId::Id(id) => {
+            let doc = editor.document(id)?;
+            if doc.is_binary() {
+                doc.path().map(PathOrId::Path)
+            } else {
+                Some(PathOrId::Id(id))
             }
         }
+        PathOrId::Path(path) => Some(
+            open_text_document(editor, path)
+                .map_or(PathOrId::Path(path), |doc| PathOrId::Id(doc.id())),
+        ),
     }
 }
 
@@ -646,119 +597,53 @@ fn open_text_document<'a>(editor: &'a Editor, path: &Path) -> Option<&'a Documen
 }
 
 pub(super) fn render_preview_content(
-    mut preview: Preview<'_, '_>,
+    preview: Preview<'_, '_>,
     range: Option<(usize, usize)>,
+    search: Option<&search::Search>,
     state: &mut FileScroll,
     inner: Rect,
     surface: &mut Surface,
     cx: &DrawContext,
 ) {
     let text_style = cx.editor.theme.get("ui.text");
-    let directory_style = cx.editor.theme.get("ui.text.directory");
-    if let Some(image) = preview.image() {
+    let mut placeholder = |text| {
         state.scroll.update(inner.height, 0);
-        match image {
-            ImagePreview::Loading { .. } => {
-                render_preview_placeholder(surface, inner, "<Loading image>", text_style);
-            }
-            ImagePreview::Ready { image, .. } => {
-                render_image(&image.protocol, &image.details, inner, surface, text_style);
-            }
-            ImagePreview::Failed { .. } => {
-                render_preview_placeholder(
-                    surface,
-                    inner,
-                    "<Image preview unavailable>",
-                    text_style,
-                );
-            }
-        }
-        return;
-    }
-
-    let doc = match preview.document() {
-        Some(doc)
-            if range.is_none_or(|(start, end)| {
-                start <= end && end <= doc.text().len_lines(stdx::rope::LINE_TYPE)
-            }) =>
-        {
-            doc
-        }
-        _ => {
-            if let Some(dir_content) = preview.dir_content() {
-                state.scroll.update(inner.height, dir_content.len());
-                let content = scroll::text_area(inner);
-                for (i, (path, is_dir)) in dir_content
-                    .iter()
-                    .skip(state.scroll.offset)
-                    .take(inner.height as usize)
-                    .enumerate()
-                {
-                    let name = path
-                        .file_name()
-                        .map_or_else(|| Cow::Borrowed(".."), |name| name.to_string_lossy());
-
-                    if cx.editor.config().icons {
-                        let icon = if *is_dir {
-                            ICONS.fs().directory().get_with_style_or_default(
-                                &name,
-                                path.file_name().is_none(),
-                                &cx.editor.theme,
-                                directory_style,
-                            )
-                        } else {
-                            ICONS
-                                .fs()
-                                .file()
-                                .get_with_style_or_default(path, &cx.editor.theme)
-                        }
-                        .with_no_left_padding();
-                        surface.set_stringn(
-                            inner.x,
-                            inner.y + i as u16,
-                            icon.glyph(),
-                            content.width as usize,
-                            icon.style(),
-                        );
-                        let suffix = if *is_dir { "/" } else { "" };
-                        surface.set_stringn(
-                            inner.x + icon.width(),
-                            inner.y + i as u16,
-                            format!("{name}{suffix}"),
-                            content.width.saturating_sub(icon.width()) as usize,
-                            if *is_dir { directory_style } else { text_style },
-                        );
-                        continue;
-                    }
-
-                    let suffix = if *is_dir { "/" } else { "" };
-                    surface.set_stringn(
-                        inner.x,
-                        inner.y + i as u16,
-                        format!("{name}{suffix}"),
-                        content.width as usize,
-                        if *is_dir { directory_style } else { text_style },
-                    );
-                }
-                state.scroll.render(inner, surface, &cx.editor.theme);
-                return;
-            }
-
-            state.scroll.update(inner.height, 0);
-            let alt_text = preview.placeholder();
-            let x = inner.x + inner.width.saturating_sub(alt_text.len() as u16) / 2;
-            let y = inner.y + inner.height / 2;
-            surface.set_stringn(x, y, alt_text, inner.width as usize, text_style);
+        render_preview_placeholder(surface, inner, text, text_style);
+    };
+    let doc = match preview {
+        Preview::EditorDocument(doc) => doc,
+        Preview::Cached(CachedPreview::Document(doc)) => doc,
+        Preview::Cached(CachedPreview::Directory(entries)) => {
+            render_preview_directory(entries, &mut state.scroll, inner, surface, cx.editor);
             return;
         }
+        Preview::Cached(CachedPreview::Image(image)) => match image.as_ref() {
+            ImagePreview::Loading { .. } => return placeholder("<Loading image>"),
+            ImagePreview::Ready { image, .. } => {
+                state.scroll.update(inner.height, 0);
+                render_image(&image.protocol, &image.details, inner, surface, text_style);
+                return;
+            }
+        },
+        Preview::Cached(CachedPreview::Binary) => return placeholder("<Binary file>"),
+        Preview::Cached(CachedPreview::LargeFile) => {
+            return placeholder("<File too large to preview>")
+        }
+        Preview::Cached(CachedPreview::NotFound) => return placeholder("<File not found>"),
     };
+
+    if range.is_some_and(|(start, end)| {
+        start > end || end > doc.text().len_lines(stdx::rope::LINE_TYPE)
+    }) {
+        return placeholder("<Invalid file location>");
+    }
 
     let scrollbar_area = inner;
     let inner = scroll::text_area(inner);
     if inner.is_empty() {
         return;
     }
-    let format = doc.text_format(inner.width, Some(&cx.editor.theme));
+    let format = doc.text_format(inner.width);
     let content_height = state.document_height(doc, &format);
     let mut offset = ViewPosition::default();
     if !state.initialized
@@ -851,7 +736,7 @@ pub(super) fn render_preview_content(
     };
     let mut overlay_highlights = Vec::new();
     if let Some(highlights) =
-        crate::ui::change_review::document::highlights(doc, &layout, &cx.editor.theme)
+        crate::ui::change_review::document::highlights(doc.into(), &layout, &cx.editor.theme)
     {
         overlay_highlights.push(highlights);
     }
@@ -859,17 +744,37 @@ pub(super) fn render_preview_content(
         .language_config()
         .and_then(|config| config.rainbow_brackets)
         .unwrap_or(config.rainbow_brackets.enable)
-        && let Some(overlay) = highlights::rainbow_highlights(doc, &layout, &cx.editor.theme)
+        && let Some(overlay) = highlights::rainbow_highlights(
+            doc.into(),
+            &layout.visible_byte_ranges(),
+            &cx.editor.theme,
+        )
     {
         overlay_highlights.push(overlay);
     }
 
-    highlights::diagnostic_highlights(doc, &cx.editor.theme, &mut overlay_highlights);
+    highlights::diagnostic_highlights(doc.into(), &cx.editor.theme, &mut overlay_highlights);
+
+    if let Some(search) = search
+        && let Some(highlight) = cx
+            .editor
+            .theme
+            .find_highlight_exact("ui.cursor.match")
+            .or_else(|| cx.editor.theme.find_highlight_exact("ui.selection"))
+    {
+        let ranges = layout
+            .visible_byte_ranges()
+            .into_iter()
+            .flat_map(|visible| search.match_ranges(layout.text, visible))
+            .collect();
+        overlay_highlights
+            .push(editor_core::highlight::OverlayHighlights::Homogeneous { highlight, ranges });
+    }
 
     let mut decorations = DecorationManager::default();
     if doc.review().is_some() {
         decorations.add_decoration(crate::ui::change_review::document::line_backgrounds(
-            doc,
+            doc.into(),
             &cx.editor.theme,
         ));
     }
@@ -896,7 +801,7 @@ pub(super) fn render_preview_content(
 
     render_document(
         surface,
-        doc,
+        doc.into(),
         &layout,
         overlay_highlights,
         &cx.editor.theme,
@@ -905,6 +810,68 @@ pub(super) fn render_preview_content(
     state
         .scroll
         .render(scrollbar_area, surface, &cx.editor.theme);
+}
+
+fn render_preview_directory(
+    entries: &[(PathBuf, bool)],
+    scroll: &mut PreviewScroll,
+    area: Rect,
+    surface: &mut Surface,
+    editor: &Editor,
+) {
+    let theme = &editor.theme;
+    let text_style = theme.get("ui.text");
+    let directory_style = theme.get("ui.text.directory");
+    let show_icons = editor.config().icons;
+    scroll.update(area.height, entries.len());
+    let content = scroll::text_area(area);
+
+    for (row, (path, is_dir)) in entries
+        .iter()
+        .skip(scroll.offset)
+        .take(area.height as usize)
+        .enumerate()
+    {
+        let basename = path.file_name();
+        let name = basename.map_or_else(|| Cow::Borrowed(".."), |name| name.to_string_lossy());
+        let y = area.y + row as u16;
+        let icon_width = if show_icons {
+            let icon = if *is_dir {
+                ICONS.fs().directory().get_with_style_or_default(
+                    &name,
+                    basename.is_none(),
+                    theme,
+                    directory_style,
+                )
+            } else {
+                ICONS.fs().file().get_with_style_or_default(path, theme)
+            }
+            .with_no_left_padding();
+            surface.set_stringn(
+                area.x,
+                y,
+                icon.glyph(),
+                content.width as usize,
+                icon.style(),
+            );
+            icon.width()
+        } else {
+            0
+        };
+        let (suffix, style) = if *is_dir {
+            ("/", directory_style)
+        } else {
+            ("", text_style)
+        };
+        surface.set_stringn(
+            area.x + icon_width,
+            y,
+            format!("{name}{suffix}"),
+            content.width.saturating_sub(icon_width) as usize,
+            style,
+        );
+    }
+    scroll.render(area, surface, theme);
 }
 
 fn render_preview_placeholder(

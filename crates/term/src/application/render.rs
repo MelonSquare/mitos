@@ -9,6 +9,7 @@ use super::App;
 use crate::{compositor, job::Callback};
 
 const BACKGROUND_FRAME_DELAY: Duration = Duration::from_millis(33);
+const PROGRESS_REFRESH: Duration = Duration::from_secs(1);
 const SYNTAX_GRACE: Duration = Duration::from_millis(16);
 const CALLBACK_BATCH_SIZE: usize = 64;
 
@@ -18,6 +19,8 @@ pub(super) struct RenderState {
     visible_documents: HashSet<DocumentId>,
     pub(super) requested: Option<Instant>,
     syntax_deadline: Option<Instant>,
+    pub(super) animation_deadline: Option<Instant>,
+    pub(super) terminal_progress_sent: Option<Instant>,
 }
 
 impl<B: tui::backend::Backend + tui::backend::BackendExt> App<B>
@@ -53,32 +56,27 @@ where
         }
     }
 
-    pub(super) fn update_components(&mut self) {
+    pub(super) fn update_components(&mut self) -> Rect {
         // Preparation may spawn work that finishes before drawing starts. Clear
         // only requests preceding this update; later completions need another turn.
         self.editor.begin_frame();
         let area = Rect::from(self.terminal.size().expect("Cannot read terminal size"));
+        self.prepare_components(area);
+        area
+    }
+
+    fn prepare_components(&mut self, area: Rect) {
         let config = self.config.load();
-        let mut cx = compositor::Context {
-            config: crate::config::Context {
-                current: &config,
-                updates: &self.config_updates.0,
-            },
-            editor: &mut self.editor,
-            interaction: &mut self.interaction,
-            jobs: &mut self.jobs,
-            scroll: None,
-            image_picker: self.image_picker.as_ref(),
-            is_cursor_owner: false,
-        };
-        self.compositor.update(area, &mut cx);
+        let (compositor, mut cx) = self.compositor_with_context(&config);
+        compositor.update(area, &mut cx);
         view::features::code_lenses::prepare_visible_code_lenses(cx.editor);
     }
 
-    pub(super) fn draw_frame(&mut self) {
+    pub(super) fn draw_frame(&mut self, prepared_area: Rect) {
         if self.editor.should_close() {
             return;
         }
+        let progress_deadline = self.update_terminal_progress();
         self.terminal
             .backend_mut()
             .start_sync()
@@ -92,22 +90,37 @@ where
                 .resize(area)
                 .expect("Cannot clear the terminal");
             self.compositor.full_redraw = false;
+        } else {
+            self.terminal.autoresize().expect("Cannot resize terminal");
+        }
+
+        // The terminal can resize between preparation and drawing. Rebuild the
+        // layout for the actual buffer while preserving redraws raised during preparation.
+        let area = self.terminal.current_buffer_mut().area;
+        if area != prepared_area {
+            self.prepare_components(area);
         }
 
         let config = self.config.load();
         let mut draw = compositor::DrawContext {
             hyperlinks: Default::default(),
+            cursor_exclusions: Vec::new(),
             config: &config,
             editor: &self.editor,
             interaction: &self.interaction,
             editor_cursor: None,
+            animation_deadline: None,
             scroll: None,
             is_cursor_owner: false,
         };
 
+        if let Some(due) = progress_deadline {
+            draw.request_animation_at(due);
+        }
+
         tui::terminal::draw_with_hyperlinks(&mut self.terminal, |buffer| {
             let cursor = self.compositor.render(buffer.area, buffer, &mut draw);
-            (cursor, draw.hyperlinks.into_inner())
+            (cursor, std::mem::take(draw.hyperlinks.get_mut()))
         })
         .unwrap();
 
@@ -115,10 +128,41 @@ where
         self.terminal.backend_mut().flush().unwrap();
         self.render_state.requested = None;
         self.render_state.syntax_deadline = None;
+        self.render_state.animation_deadline = draw.animation_deadline;
         self.render_state.visible_documents.clear();
         self.render_state
             .visible_documents
             .extend(self.editor.tree.views().map(|(view, _)| view.document_id()));
+    }
+
+    fn update_terminal_progress(&mut self) -> Option<Instant> {
+        let backend = self.terminal.backend_mut();
+        if !backend.supports_progress() {
+            return None;
+        }
+        let visible_at = self
+            .editor
+            .activities()
+            .next()
+            .map(|activity| activity.started + crate::ui::ACTIVITY_DELAY);
+        let sent = &mut self.render_state.terminal_progress_sent;
+        let now = Instant::now();
+        let running = visible_at.is_some_and(|due| due <= now);
+        if !running {
+            if sent.take().is_some()
+                && let Err(error) = backend.set_progress(false)
+            {
+                log::debug!("Could not clear terminal progress: {error}");
+            }
+            return visible_at;
+        }
+        if sent.is_none_or(|last| now >= last + PROGRESS_REFRESH) {
+            if let Err(error) = backend.set_progress(true) {
+                log::debug!("Could not report terminal progress: {error}");
+            }
+            *sent = Some(now);
+        }
+        sent.map(|last| last + PROGRESS_REFRESH)
     }
 
     /// Only newly visible documents may postpone a frame for pending syntax.
@@ -159,8 +203,10 @@ where
             &mut self.compositor,
             callback,
         );
-        if outcome.needs_redraw() {
-            self.request_redraw();
+        match outcome {
+            view::callbacks::CallbackOutcome::Redraw => self.request_redraw(),
+            view::callbacks::CallbackOutcome::Frame => self.request_frame(),
+            view::callbacks::CallbackOutcome::None => {}
         }
     }
 }

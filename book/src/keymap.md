@@ -25,6 +25,10 @@ See [Selections](./usage.md) for building and transforming selections,
 [Shell commands](./shell.md) for filtering text. Search commands use the `/`
 register by default; select another register with `"<char>`.
 
+Ctrl-C dismisses the active prompt, picker, or pending key sequence. In the
+editor it cancels the latest cancellable command for the current buffer or
+workspace. Press `Space c` to toggle comments.
+
 ### Minor modes
 
 Prefix keys open groups of commands. Most return to normal mode after a
@@ -41,7 +45,10 @@ command; sticky groups stay open until Escape. See
 - `z` scrolls and positions the view; `Z` opens its sticky variant.
 - `g` jumps to locations.
 - `m` works with [surround](./surround.md) and [textobjects](./textobjects.md).
+- Backtick opens case conversions for each selection. Formats such as
+  `snake_case` treat punctuation and whitespace as word separators.
 - `Ctrl-w` manages [split views](./files.md).
+- `Space x` opens [debugging commands](./debugging.md); `Space X` keeps that group active.
 - Space opens pickers and project tools. `Space '` reopens global search.
 - `[` and `]` move to previous and next items, including syntax textobjects.
 

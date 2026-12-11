@@ -69,6 +69,76 @@ async fn preview_contains(app: &mut TestApplication, needle: &str) -> anyhow::Re
     Ok(())
 }
 
+#[cfg(feature = "jj")]
+#[tokio::test(flavor = "multi_thread")]
+async fn jujutsu_diff_command_compares_parent_with_unsaved_buffer() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let jj = |args: &[&str]| {
+        std::process::Command::new("jj")
+            .current_dir(dir.path())
+            .args([
+                "--config=user.name=Test",
+                "--config=user.email=test@example.invalid",
+            ])
+            .args(args)
+            .output()
+    };
+    let init = match jj(&["git", "init", "--no-colocate"]) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        result => result?,
+    };
+    assert!(
+        init.status.success(),
+        "{}",
+        String::from_utf8_lossy(&init.stderr)
+    );
+    let path = dir.path().join("file.txt");
+    std::fs::write(&path, "jj-parent\n")?;
+    let commit = jj(&["commit", "-m", "parent"])?;
+    assert!(
+        commit.status.success(),
+        "{}",
+        String::from_utf8_lossy(&commit.stderr)
+    );
+    std::fs::write(&path, "jj-worktree\n")?;
+
+    let mut app = AppBuilder::new().with_file(&path, None).build()?;
+    assert!(current_ref!(app.editor).1.diff_handle().is_some());
+    keys(&mut app, "0iunsaved-<esc>:vcs-diff<ret>").await?;
+    ready(&mut app).await?;
+    preview_contains(&mut app, "jj-parent").await?;
+    preview_contains(&mut app, "unsaved-jj-worktree").await?;
+    assert_eq!(std::fs::read_to_string(path)?, "jj-worktree\n");
+    assert!(app.close().await.is_empty());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn alt_shift_a_opens_all_matching_git_changed_files() -> anyhow::Result<()> {
+    let Some(root) =
+        isolation::workspace("test::git_diff::alt_shift_a_opens_all_matching_git_changed_files")?
+    else {
+        return Ok(());
+    };
+    let workspace = root.join("workspace");
+    git(&workspace, &["init"]);
+    for name in ["first.txt", "second.txt"] {
+        std::fs::write(workspace.join(name), name)?;
+    }
+    let mut app = AppBuilder::new().with_config(test_config()).build()?;
+    keys(&mut app, "<space>gs").await?;
+    preview_contains(&mut app, "2/2").await?;
+    keys(&mut app, "<A-A>").await?;
+    for name in ["first.txt", "second.txt"] {
+        assert!(app
+            .editor
+            .document_id_by_path(&workspace.join(name))
+            .is_some());
+    }
+    assert_eq!(app.editor.tree.views().count(), 1);
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn native_review_reopens_picker_and_opens_another_diff_in_a_split() -> anyhow::Result<()> {
     let Some(root) = isolation::workspace(
@@ -110,15 +180,10 @@ async fn native_review_reopens_picker_and_opens_another_diff_in_a_split() -> any
         .path()
         .ends_with("a.txt"));
 
-    // Reopening the retained review picker must use the usual split acceptance.
-    keys(&mut app, "<space>'<C-a><C-k>b.txt").await?;
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while current_ref!(app.editor).1.id() == first {
-            keys(&mut app, "<C-v>").await.unwrap();
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await?;
+    // Keep the first review visible and open another diff in the new split.
+    keys(&mut app, "<C-w>v<space>'<C-a><C-k>b.txt").await?;
+    preview_contains(&mut app, "changed-b").await?;
+    keys(&mut app, "<A-o>").await?;
     ready(&mut app).await?;
     let second = current_ref!(app.editor).1.id();
     assert_ne!(first, second);
@@ -198,7 +263,6 @@ async fn diff_command_creates_a_review_buffer_and_native_history_returns_to_sour
     Ok(())
 }
 
-#[cfg(feature = "syntax-diff")]
 #[tokio::test(flavor = "multi_thread")]
 async fn native_review_renderer_keeps_unicode_token_styles_and_wrapped_row_backgrounds(
 ) -> anyhow::Result<()> {
@@ -214,7 +278,6 @@ async fn native_review_renderer_keeps_unicode_token_styles_and_wrapped_row_backg
     let mut config = test_config();
     config.editor.soft_wrap.enable = Some(true);
     config.editor.cursor.highlight_line = false;
-    config.editor.diff.engine = editor_config::DiffEngine::Syntax;
     let languages = language::Loader::new(
         toml::from_str(
             r#"
@@ -254,15 +317,14 @@ async fn native_review_renderer_keeps_unicode_token_styles_and_wrapped_row_backg
     // Reset the idle timer and bound settling, even if the callback completed
     // during the preceding idle pass.
     keys(&mut app, "").await?;
-    assert_eq!(
-        current_ref!(app.editor)
-            .1
-            .review()
-            .unwrap()
-            .review()
-            .provider,
-        Some("syntax")
-    );
+    assert!(current_ref!(app.editor)
+        .1
+        .review()
+        .unwrap()
+        .review()
+        .lines
+        .iter()
+        .any(|line| line.changes.is_some()));
     let buffer = app.terminal_backend().buffer();
     use tui::style::{Color, Modifier};
     assert!(buffer.content.iter().any(|cell| cell.symbol() == "2"
@@ -304,14 +366,88 @@ async fn native_review_renderer_keeps_unicode_token_styles_and_wrapped_row_backg
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn review_syntax_uses_each_source_context_in_both_engines_and_follows_theme_changes(
-) -> anyhow::Result<()> {
+async fn history_diff_word_style_takes_precedence_over_whitespace_style() -> anyhow::Result<()> {
     use tui::style::Color;
-    for (engine, extension) in [
-        (editor_config::DiffEngine::Line, "rs"),
-        (editor_config::DiffEngine::Syntax, "rs"),
-        (editor_config::DiffEngine::Line, "md"),
-    ] {
+
+    let dir = tempfile::tempdir()?;
+    git(dir.path(), &["init"]);
+    git(dir.path(), &["config", "core.autocrlf", "false"]);
+    let path = dir.path().join("sample.json");
+    std::fs::write(&path, r#"{"a":"λx y"}"#)?;
+    git(dir.path(), &["add", "."]);
+    git(dir.path(), &["commit", "-m", "initial"]);
+    std::fs::write(&path, r#"{"a":"λx  y"}"#)?;
+    git(dir.path(), &["add", "."]);
+    git(dir.path(), &["commit", "-m", "change string spacing"]);
+
+    let mut config = test_config();
+    config.editor.cursor.highlight_line = false;
+    let languages = language::Loader::new(
+        toml::from_str(
+            r#"
+            [[language]]
+            name = "json"
+            scope = "source.json"
+            file-types = ["json"]
+            grammar = "json"
+        "#,
+        )?,
+        Default::default(),
+    )?;
+    let mut app = AppBuilder::new()
+        .with_config(config)
+        .with_lang_loader(languages)
+        .with_file(&path, None)
+        .build()?;
+    app.editor
+        .set_theme(theme::Theme::from(toml::from_str::<toml::Value>(
+            r#"
+            "ui.text" = "white"
+            "ui.cursor" = "white"
+            "ui.selection" = "white"
+            "ui.virtual.whitespace" = { fg = "blue", bg = "blue" }
+            "string" = "cyan"
+            "diff.plus.word" = { fg = "green", bg = "green" }
+        "#,
+        )?))?;
+
+    let assert_word_style = |app: &TestApplication| {
+        let buffer = app.terminal_backend().buffer();
+        let (x, y) = (0..buffer.area.height)
+            .find_map(|y| {
+                let text: String = (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect();
+                let marker = text.find('+')?;
+                text[marker..]
+                    .find("x  y")
+                    .map(|offset| (text[..marker + offset].chars().count() as u16, y))
+            })
+            .expect("changed string in review");
+        let cell = &buffer[(x + 1, y)];
+        let opened = current_ref!(app.editor).1.review().is_some();
+        assert_eq!(cell.fg, Color::Green, "foreground with opened={opened}");
+        assert_eq!(cell.bg, Color::Green, "background with opened={opened}");
+    };
+
+    keys(&mut app, ":vcs-history<ret>change string spacing").await?;
+    preview_contains(&mut app, "change string spacing").await?;
+    keys(&mut app, "<ret>sample.json").await?;
+    preview_contains(&mut app, "λx  y").await?;
+    assert_word_style(&app);
+
+    keys(&mut app, "<A-o>").await?;
+    ready(&mut app).await?;
+    keys(&mut app, "").await?;
+    assert_word_style(&app);
+    assert!(app.close().await.is_empty());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn review_syntax_uses_each_source_context_and_follows_theme_changes() -> anyhow::Result<()> {
+    use tui::style::Color;
+    for extension in ["rs", "md"] {
         let dir = tempfile::tempdir()?;
         git(dir.path(), &["init"]);
         git(dir.path(), &["config", "core.autocrlf", "false"]);
@@ -335,7 +471,6 @@ async fn review_syntax_uses_each_source_context_in_both_engines_and_follows_them
         git(dir.path(), &["commit", "-m", "initial"]);
         std::fs::write(&path, after)?;
         let mut config = test_config();
-        config.editor.diff.engine = engine;
         config.editor.cursor.highlight_line = false;
         let mut app = AppBuilder::new()
             .with_config(config)
@@ -374,8 +509,6 @@ async fn review_syntax_uses_each_source_context_in_both_engines_and_follows_them
                 "constant.numeric" = "yellow"
                 "diff.plus" = "green"
                 "diff.minus" = "red"
-                "diff.plus.word" = {{ modifiers = ["bold"] }}
-                "diff.minus.word" = {{ modifiers = ["bold"] }}
                 "diff.plus.line" = {{ bg = "#103010" }}
                 "diff.minus.line" = {{ bg = "#301010" }}
             "##
@@ -400,10 +533,20 @@ async fn review_syntax_uses_each_source_context_in_both_engines_and_follows_them
                         text.find(contents)
                             .map(|byte| (text[..byte].chars().count() as u16, y))
                     })
-                    .unwrap_or_else(|| panic!("Missing {contents:?} in {engine:?} review"));
+                    .unwrap_or_else(|| panic!("Missing {contents:?} in {extension:?} review"));
                 let cell = &buffer[row];
-                assert_eq!(cell.fg, color, "{contents:?}, {engine:?}");
-                assert_eq!(cell.bg, background, "{contents:?}, {engine:?}");
+                assert_eq!(cell.fg, color, "{contents:?}, {extension:?}");
+                assert_eq!(cell.bg, background, "{contents:?}, {extension:?}");
+                let identifier = &buffer[(row.0 + 4, row.1)];
+                assert_eq!(
+                    identifier.fg,
+                    if contents == "let old" {
+                        comment
+                    } else {
+                        Color::Cyan
+                    }
+                );
+                assert!(identifier.modifier.contains(tui::style::Modifier::BOLD));
             }
         };
         assert_colors(&app, Color::Blue, Color::Magenta);
@@ -417,7 +560,7 @@ async fn review_syntax_uses_each_source_context_in_both_engines_and_follows_them
         assert!(source
             .syntax_for_row(
                 source
-                    .compute(Some(engine), &|| false)
+                    .compute(&|| false)
                     .lines
                     .iter()
                     .find(|row| row.text.contains("let old"))
@@ -436,6 +579,21 @@ async fn review_syntax_uses_each_source_context_in_both_engines_and_follows_them
                 .source()
                 .unwrap()
         ));
+        // Opening the same committed change from history must keep the
+        // preview's source colors and changed-word emphasis.
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-m", "highlighting regression"]);
+        let live_review = current_ref!(app.editor).1.id();
+        keys(&mut app, ":vcs-history<ret>highlighting regression").await?;
+        preview_contains(&mut app, "highlighting regression").await?;
+        keys(&mut app, &format!("<ret>source.{extension}")).await?;
+        preview_contains(&mut app, "let old").await?;
+        assert_colors(&app, Color::Red, Color::Green);
+        keys(&mut app, "<A-o>").await?;
+        assert_ne!(current_ref!(app.editor).1.id(), live_review);
+        ready(&mut app).await?;
+        keys(&mut app, "").await?;
+        assert_colors(&app, Color::Red, Color::Green);
         assert!(app.close().await.is_empty());
     }
     Ok(())
@@ -480,12 +638,8 @@ async fn review_names_stay_short_in_tabs_and_picker_with_live_details_in_statusl
     let (view, doc) = current_ref!(app.editor);
     let status = row(&app, view.statusline_area(doc).y);
     assert!(status.contains("note.txt") && status.contains("DIFF HEAD"));
-    assert!(status.contains("+1") && status.contains("−1") && status.contains("line"));
-    keys(
-        &mut app,
-        ":set diff.engine syntax<ret>:vcs-diff-refresh<ret>",
-    )
-    .await?;
+    assert!(status.contains("+1") && status.contains("−1"));
+    keys(&mut app, ":vcs-diff-refresh<ret>").await?;
     ready(&mut app).await?;
     assert_eq!(current_ref!(app.editor).1.display_name(), name);
     keys(&mut app, ":vcs-diff-refresh<ret>").await?;
@@ -537,7 +691,7 @@ async fn file_history_restores_query_opens_splits_and_historical_syntax() -> any
 
     tokio::time::timeout(Duration::from_secs(10), async {
         while current_ref!(app.editor).1.review().is_none() {
-            keys(&mut app, "<ret>").await.unwrap();
+            keys(&mut app, "<A-o>").await.unwrap();
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
@@ -551,10 +705,18 @@ async fn file_history_restores_query_opens_splits_and_historical_syntax() -> any
         .to_string()
         .contains("old_version"));
     keys(&mut app, "<space>'<C-v>").await?;
-    ready(&mut app).await?;
-    assert_ne!(current_ref!(app.editor).1.id(), first);
+    preview_contains(&mut app, "fn new_version()").await?;
+    let (_, doc) = current_ref!(app.editor);
+    assert_ne!(doc.id(), first);
+    assert_eq!(
+        doc.text().to_string(),
+        "fn new_version() { let value = 2; }\n"
+    );
+    assert!(doc.review().is_none() && doc.is_content_readonly());
     assert_eq!(app.editor.tree.views().count(), 2);
     assert_eq!(app.editor.tree.get(first_view).document_id(), first);
+    keys(&mut app, "<space>'<A-o>").await?;
+    ready(&mut app).await?;
     // Removed lines open the parent version rather than today's file.
     keys(&mut app, "/old_version<ret><ret>").await?;
     let (_, doc) = current_ref!(app.editor);
@@ -568,7 +730,7 @@ async fn file_history_restores_query_opens_splits_and_historical_syntax() -> any
         "historical source uses the ordinary language syntax tree"
     );
     assert!(doc.path().is_none());
-    keys(&mut app, "<space>'<A-a>Open historical version<ret>").await?;
+    keys(&mut app, "<space>'<ret>").await?;
     tokio::time::timeout(Duration::from_secs(10), async {
         while !current_ref!(app.editor)
             .1
@@ -646,20 +808,11 @@ async fn repository_history_selects_merge_parents_and_retains_nested_browsers() 
     preview_contains(&mut app, "fn side()").await?;
     assert!(current_ref!(app.editor).1.review().is_none());
 
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while current_ref!(app.editor).1.review().is_none() {
-            keys(&mut app, "<C-v>").await.unwrap();
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await?;
-    ready(&mut app).await?;
-    let first = current_ref!(app.editor).1.id();
-    assert!(current_ref!(app.editor)
-        .1
-        .text()
-        .to_string()
-        .contains("fn side()"));
+    keys(&mut app, "<C-v>").await?;
+    preview_contains(&mut app, "fn side()").await?;
+    let (_, doc) = current_ref!(app.editor);
+    assert_eq!(doc.text().to_string(), "fn side() {}\n");
+    assert!(doc.review().is_none() && doc.is_content_readonly());
     // Restore the file browser, return to its commit browser, and choose the second parent.
     keys(&mut app, "<space>'<A-h>").await?;
     preview_contains(&mut app, &head[..12]).await?;
@@ -668,18 +821,12 @@ async fn repository_history_selects_merge_parents_and_retains_nested_browsers() 
     preview_contains(&mut app, "Review against parent 2 (").await?;
     keys(&mut app, "<ret>main.rs").await?;
     preview_contains(&mut app, "fn original()").await?;
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while current_ref!(app.editor).1.id() == first {
-            keys(&mut app, "<C-s>").await.unwrap();
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await?;
+    keys(&mut app, "<A-o>").await?;
     ready(&mut app).await?;
     let (_, doc) = current_ref!(app.editor);
     assert!(doc.text().to_string().contains("fn original()"));
     assert!(doc.text().to_string().contains("fn main()"));
-    assert_eq!(app.editor.tree.views().count(), 3);
+    assert_eq!(app.editor.tree.views().count(), 2);
     assert_eq!(std::fs::read(workspace.join(".git/index"))?, index);
     assert_eq!(std::fs::read_to_string(&path)?, "fn main() {}\n");
     assert!(app.close().await.is_empty());
@@ -744,7 +891,7 @@ async fn review_highlighting_follows_visible_rows_after_a_large_fold() -> anyhow
         .document_mut(id)
         .unwrap()
         .set_selection(view_id, selection);
-    keys(&mut app, "zfs").await?;
+    keys(&mut app, "zf").await?;
     let (view, doc) = current_ref!(app.editor);
     assert_eq!(doc.folded_ranges(view.id).len(), 1);
     let area = view.inner_area(doc);
@@ -787,8 +934,7 @@ async fn changed_file_and_history_previews_share_scroll_keys_and_scrollbars() ->
     git(&workspace, &["add", "."]);
     git(&workspace, &["commit", "-m", "initial"]);
     std::fs::write(&path, text("new"))?;
-    let mut config = test_config();
-    config.editor.diff.engine = editor_config::DiffEngine::Line;
+    let config = test_config();
     let mut app = AppBuilder::new()
         .with_config(config)
         .with_file(&path, None)

@@ -1,7 +1,8 @@
 //! Editor and component keymaps, including picker-specific inheritance.
 use crate::keymap::component::{
-    quicklist_picker_keymap, BlameAction, ComponentKeymaps, DiffAction, MenuAction, PageAction,
-    PickerAction, PickerItemAction, PopupAction, PromptAction, SidebarAction,
+    quicklist_picker_keymap, BlameAction, ComponentKeymaps, DiffAction, DirectoryAction,
+    MenuAction, PageAction, PickerAction, PickerItemAction, PopupAction, PromptAction,
+    SidebarAction,
 };
 use crate::keymap::{self, KeyTrie};
 use serde::{Deserialize, Deserializer};
@@ -59,12 +60,19 @@ impl<'de> Deserialize<'de> for SidebarBinding {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::IntoDeserializer;
         let action = String::deserialize(deserializer)?;
+        let directory =
+            |action| SidebarAction::Picker(PickerAction::Item(PickerItemAction::Directory(action)));
         Ok(Self(match action.as_str() {
             "filter" => SidebarAction::Filter,
             "focus_editor" => SidebarAction::FocusEditor,
             "hide" => SidebarAction::Hide,
             "next_view" => SidebarAction::NextView,
             "previous_view" => SidebarAction::PreviousView,
+            "resize" => SidebarAction::Resize,
+            "fold_open" => directory(DirectoryAction::Open),
+            "fold_close" => directory(DirectoryAction::Close),
+            "fold_toggle" => directory(DirectoryAction::Toggle),
+            "fold_all" => directory(DirectoryAction::CloseAll),
             action => SidebarAction::Picker(
                 FileExplorerAction::deserialize(action.into_deserializer())?.0,
             ),
@@ -88,12 +96,13 @@ macro_rules! picker_actions {
 }
 picker_actions!(GitPickerAction, { "stage" => Stage, "unstage" => Unstage, "stash" => Stash, "actions" => Actions, "stashes" => Stashes });
 picker_actions!(BranchPickerAction, {"create_branch" => CreateBranch, "delete_branch" => DeleteBranch});
-picker_actions!(WorktreePickerAction, {"create_worktree" => CreateWorktree, "remove_worktree" => RemoveWorktree});
+picker_actions!(WorktreePickerAction, {"create_worktree" => CreateWorktree, "remove_worktree" => RemoveWorktree, "lock_worktree" => LockWorktree, "unlock_worktree" => UnlockWorktree});
 picker_actions!(HistoryPickerAction, {"actions" => Actions, "back" => HistoryBack});
 picker_actions!(FileExplorerAction, { "create_path" => CreatePath, "move_path" => MovePath, "copy_path" => CopyPath, "delete_path" => DeletePath, "yank_path" => YankPath });
 picker_actions!(StashPickerAction, { "apply_stash" => ApplyStash, "apply_stash_with_index" => ApplyStashWithIndex, "actions" => Actions });
 
 /// User-facing `[keys]` table keeps editor and component schemas separate.
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(default, rename_all = "kebab-case", deny_unknown_fields)]
 pub struct Keys {
@@ -151,13 +160,14 @@ impl Keys {
         ) -> Result<(), toml::de::Error> {
             for binding in node.values() {
                 match binding {
-                    KeyTrie::MappableCommand(command) => validate(command, custom)?,
+                    KeyTrie::Action(command) => validate(command, custom)?,
                     KeyTrie::Sequence(_, commands) => {
                         for command in commands {
                             validate(command, custom)?;
                         }
                     }
                     KeyTrie::Node(node) => visit(node, custom)?,
+                    KeyTrie::Unbound => {}
                 }
             }
             Ok(())

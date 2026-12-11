@@ -64,32 +64,26 @@ impl MappableCommand {
 
     pub fn execute(&self, cx: &mut Context) {
         self.execute_inner(cx);
-        if cx.editor.mode() == view::document::Mode::Insert
-            && !matches!(
-                self,
-                Self::Static {
-                    preserves_completion: true,
-                    ..
-                }
-            )
-        {
+        if cx.editor.mode() == view::document::Mode::Insert && !self.preserves_completion() {
             cx.editor.cancel_completions();
         }
         cx.flush_completion_updates();
     }
 
+    pub(crate) fn preserves_completion(&self) -> bool {
+        matches!(
+            self,
+            Self::Static {
+                preserves_completion: true,
+                ..
+            }
+        )
+    }
+
     fn execute_inner(&self, cx: &mut Context) {
         match &self {
             Self::Typable { name, args, doc: _ } => {
-                let mut context = compositor::Context {
-                    config: cx.config,
-                    editor: cx.editor,
-                    interaction: cx.interaction,
-                    jobs: cx.jobs,
-                    scroll: None,
-                    image_picker: None,
-                    is_cursor_owner: false,
-                };
+                let mut context = cx.as_ui();
                 match execute_keybinding(&mut context, name, args) {
                     Ok(callbacks) => cx.callback.extend(callbacks),
                     Err(error) => cx.editor.set_error(|| error.to_string()),
@@ -207,6 +201,7 @@ impl std::str::FromStr for MappableCommand {
                 .iter()
                 .find(|cmd| cmd.name() == s)
                 .cloned()
+                .or_else(|| Self::static_command_alias(s))
                 .ok_or_else(|| anyhow!("No command named '{}'", s))
         }
     }
@@ -299,7 +294,7 @@ mod tests {
             ":vcs-diff head",
             ":snippet-open",
             ":debug-evaluate value",
-            ":split-horizontal",
+            ":split-down",
         ] {
             assert!(name.parse::<MappableCommand>().is_ok(), "{name}");
         }
@@ -312,12 +307,34 @@ mod tests {
             (":w notes.txt", ":write notes.txt"),
             (":cd src", ":change-current-working-directory src"),
             (":pwd", ":show-current-working-directory"),
-            (":sp notes.txt", ":split-horizontal notes.txt"),
-            (":vs notes.txt", ":split-vertical notes.txt"),
+            (":sp notes.txt", ":split-down notes.txt"),
+            (":vs notes.txt", ":split-right notes.txt"),
         ] {
             assert_eq!(
                 short.parse::<MappableCommand>().unwrap(),
                 full.parse::<MappableCommand>().unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_split_names_resolve_to_directional_commands() {
+        for (old, new) in [
+            ("split_horizontal", "split_down"),
+            ("split_vertical", "split_right"),
+            ("split_horizontal_new", "split_down_new"),
+            ("split_vertical_new", "split_right_new"),
+            ("goto_file_in_horizontal_split", "goto_file_in_split_down"),
+            ("goto_file_in_vertical_split", "goto_file_in_split_right"),
+            (":split-horizontal notes.txt", ":split-down notes.txt"),
+            (":split-vertical notes.txt", ":split-right notes.txt"),
+            (":split-horizontal-new", ":split-down-new"),
+            (":split-vertical-new", ":split-right-new"),
+        ] {
+            assert_eq!(
+                old.parse::<MappableCommand>().unwrap(),
+                new.parse::<MappableCommand>().unwrap(),
+                "{old}"
             );
         }
     }

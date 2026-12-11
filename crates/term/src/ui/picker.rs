@@ -6,15 +6,20 @@ mod handlers;
 mod help;
 #[cfg(test)]
 mod matching_tests;
+mod open_all;
+#[cfg(any(feature = "git", test))]
+pub(crate) mod paged;
 #[cfg(test)]
 mod paging_tests;
 mod preview;
 mod query;
+mod query_options;
 mod replacement;
 mod results;
 pub(crate) mod scroll;
 #[cfg(test)]
 mod scroll_tests;
+mod source;
 #[cfg(test)]
 mod status_tests;
 #[cfg(test)]
@@ -29,16 +34,16 @@ use event::AsyncHook;
 use futures_util::future::BoxFuture;
 use nucleo::{Config, Nucleo};
 use thiserror::Error;
-use tokio::sync::mpsc::Sender;
+use tokio::time::Instant;
 use tui::{
     buffer::Buffer as Surface,
-    layout::{Constraint, Layout, Size},
+    layout::{Constraint, Layout, Position, Size},
     text::{Line, Span},
     widgets::{Cell, Paragraph, Row, StatefulWidget, Table},
 };
 
-use tui::buffer::BufferExt as _;
 use tui::widgets::Widget;
+use ui_core::input::{MouseButton, MouseEventKind};
 use view::graphics::RectExt as _;
 
 use std::{
@@ -58,19 +63,26 @@ use view::{
     Editor,
 };
 
-use self::handlers::{DynamicQueryChange, DynamicQueryHandler};
+use self::handlers::{DynamicQuery, DynamicQueryChange, DynamicQueryHandler, QueryKind};
 use self::preview::{render_preview_content, FilePreview, FileScroll};
 use self::replacement::{split_picker_input_area, CaseSensitiveToggle, Replacement};
+use super::spinner;
 
 // These types remain available through the picker facade.
 pub use self::preview::{
     CachedPreview, FileLocation, ImagePreview, PathOrId, Preview, MAX_FILE_SIZE_FOR_PREVIEW,
 };
 pub(crate) use replacement::{ReplacementStep, ReplacementTask};
+#[cfg(feature = "git")]
+pub(crate) use updates::Update;
 pub(crate) use updates::UpdateContext;
+#[cfg(any(feature = "git", test))]
+pub(crate) use updates::{PickerSource, SourceInput};
 
 type FileCallback<T> = Box<dyn for<'a> Fn(&'a Editor, &'a T) -> Option<FileLocation<'a>>>;
+type OpenTargetFn<T> = for<'a> fn(&'a Editor, &'a T) -> Option<PathOrId<'a>>;
 type QuicklistCallback<T> = Box<dyn Fn(&Editor, &T) -> Option<QuicklistEntry>>;
+type QuicklistBatchCallback<T> = Box<dyn Fn(&mut Context, Vec<&T>, event::TaskHandle)>;
 type SelectedPreview<'picker, 'editor> = (
     Preview<'picker, 'editor>,
     Option<(usize, usize)>,
@@ -143,15 +155,13 @@ fn inject_nucleo_item<T, D>(
 
 pub struct Injector<T, D> {
     dst: nucleo::Injector<T>,
+    source: source::Progress,
     columns: Arc<[Column<T, D>]>,
     editor_data: Arc<D>,
     version: usize,
     picker_version: Arc<AtomicUsize>,
     /// A marker that requests a redraw when the injector drops.
-    /// This marker causes the "running" indicator to disappear when a background job
-    /// providing items is finished and drops. This could be wrapped in an [Arc] to ensure
-    /// that the redraw is only requested when all Injectors drop for a Picker (which removes
-    /// the "running" indicator) but the redraw handle is debounced so this is unnecessary.
+    /// The last producer can drop without publishing another matcher update.
     redraw: event::Redraw,
     _redraw: event::RequestRedrawOnDrop,
 }
@@ -160,6 +170,7 @@ impl<I, D> Clone for Injector<I, D> {
     fn clone(&self) -> Self {
         Injector {
             dst: self.dst.clone(),
+            source: self.source.clone(),
             columns: self.columns.clone(),
             editor_data: self.editor_data.clone(),
             version: self.version,
@@ -178,6 +189,25 @@ impl<T, D> Injector<T, D> {
     /// Whether a newer query or a closed picker has invalidated this injector.
     pub(crate) fn is_shutdown(&self) -> bool {
         self.version != self.picker_version.load(atomic::Ordering::Relaxed)
+    }
+
+    /// Producers explicitly report exhaustion; dropping a handle may mean cancellation.
+    pub(crate) fn complete(&self) {
+        self.report(source::State::Complete);
+    }
+    pub(crate) fn fail(&self) {
+        self.report(source::State::Failed);
+    }
+    pub(crate) fn pause(&self) {
+        self.report(source::State::Paused);
+    }
+    fn report(&self, state: source::State) {
+        if self
+            .source
+            .report(state, self.version, &self.picker_version)
+        {
+            self.redraw.request();
+        }
     }
 
     pub fn push(&self, item: T) -> Result<(), InjectorShutdown> {
@@ -275,6 +305,8 @@ pub struct Picker<T: 'static + Send + Sync, D: 'static> {
 
     /// Current height of the completions box
     completion_height: u16,
+    /// Bounds and first match index of the rows shown in the last frame.
+    rendered_results: Option<(Rect, u32)>,
 
     prompt: Prompt,
     query: PickerQuery,
@@ -286,6 +318,7 @@ pub struct Picker<T: 'static + Send + Sync, D: 'static> {
     widths: Vec<Constraint>,
 
     callback_fn: PickerCallback<T, D>,
+    open_all_target: Option<OpenTargetFn<T>>,
     /// Embedded pickers return focus to their parent instead of popping a layer.
     on_close: Option<fn(&mut Compositor, &mut Context)>,
     default_action: Action,
@@ -293,24 +326,23 @@ pub struct Picker<T: 'static + Send + Sync, D: 'static> {
     pub truncate_start: bool,
     preview: FilePreview,
     preview_scroll: FileScroll,
+    preview_search: Option<preview::SearchPreview>,
     custom_preview: Option<Box<dyn PickerPreview<T>>>,
     /// Given an item in the picker, return the file path and line number to display.
     file_fn: Option<FileCallback<T>>,
     /// Given an item in the picker, return an explicit quicklist entry.
     quicklist_fn: Option<QuicklistCallback<T>>,
+    quicklist_batch_fn: Option<QuicklistBatchCallback<T>>,
+    quicklist_task: event::TaskController,
     replacement: Option<Replacement<T, D>>,
     case_sensitive: Option<CaseSensitiveToggle<D>>,
-    dynamic_query_pending: bool,
-    dynamic_query_handler: Option<Sender<DynamicQueryChange>>,
-    dynamic_query_request: event::TaskController,
+    dynamic_query: Option<DynamicQuery>,
     poll: Option<PollTask>,
     matching: bool,
-    file_updates: Option<file_updates::FileUpdates<T, D>>,
-    editor_updates: Option<updates::EditorUpdates<T>>,
+    search_started: Option<Instant>,
+    updates: Option<updates::SourceUpdates<T, D>>,
     query_updates: Option<updates::QueryUpdates<D>>,
-    query_options: Option<QueryOptions<T, D>>,
-    query_refresh: bool,
-    query_needs_refresh: bool,
+    query_options: query_options::QueryOptionsState<T, D>,
     title: Option<Line<'static>>,
 }
 
@@ -346,7 +378,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             primary_column,
             options,
             editor_data,
-            move |cx, item, action| {
+            move |cx, item, _, action| {
                 callback_fn(cx, item, action);
                 PickerCallbackResult::Close
             },
@@ -364,7 +396,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
     where
         C: IntoIterator<Item = Column<T, D>>,
         O: IntoIterator<Item = T>,
-        F: Fn(&mut Context, &T, Action) -> PickerCallbackResult<T, D> + 'static,
+        F: Fn(&mut Context, &T, &D, Action) -> PickerCallbackResult<T, D> + 'static,
     {
         let columns: Arc<[_]> = columns.into_iter().collect();
         let matcher_columns = columns
@@ -400,7 +432,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         default_column: usize,
         editor_data: Arc<D>,
         version: Arc<AtomicUsize>,
-        callback_fn: impl Fn(&mut Context, &T, Action) -> PickerCallbackResult<T, D> + 'static,
+        callback_fn: impl Fn(&mut Context, &T, &D, Action) -> PickerCallbackResult<T, D> + 'static,
     ) -> Self {
         assert!(!columns.is_empty());
 
@@ -430,35 +462,38 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             truncate_start: true,
             show_preview: true,
             preview_area: None,
-            callback_fn: Box::new(move |cx, item, _, action| callback_fn(cx, item, action)),
+            callback_fn: Box::new(callback_fn),
+            open_all_target: None,
             on_close: None,
             default_action: Action::Replace,
             completion_height: 0,
+            rendered_results: None,
             widths,
             preview: FilePreview::default(),
             preview_scroll: FileScroll::default(),
+            preview_search: None,
             custom_preview: None,
             file_fn: None,
             quicklist_fn: None,
+            quicklist_batch_fn: None,
+            quicklist_task: event::TaskController::new(),
             replacement: None,
             case_sensitive: None,
-            dynamic_query_pending: false,
-            dynamic_query_handler: None,
-            dynamic_query_request: event::TaskController::new(),
+            dynamic_query: None,
             poll: None,
-            file_updates: None,
-            editor_updates: None,
+            updates: None,
             query_updates: None,
-            query_options: None,
-            query_refresh: false,
-            query_needs_refresh: false,
+            query_options: query_options::QueryOptionsState::default(),
             title: None,
             matching: true,
+            search_started: None,
         }
     }
 
     pub fn injector(&self) -> Injector<T, D> {
+        self.results.source.set(source::State::Loading);
         Injector {
+            source: self.results.source.clone(),
             dst: self.results.matcher.injector(),
             columns: self.columns.clone(),
             editor_data: self.results.editor_data.clone(),
@@ -478,15 +513,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         mut self,
         callback: impl Fn(&Editor, &str, &D, Option<&T>) -> anyhow::Result<(Vec<T>, D, usize)> + 'static,
     ) -> Self {
-        self.query_options = Some(Box::new(callback));
-        self
-    }
-
-    pub(super) fn with_data_callback(
-        mut self,
-        callback: impl Fn(&mut Context, &T, &D, Action) -> PickerCallbackResult<T, D> + 'static,
-    ) -> Self {
-        self.callback_fn = Box::new(callback);
+        self.query_options.synchronous = Some(Box::new(callback));
         self
     }
 
@@ -496,11 +523,32 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         self
     }
 
+    /// Stop background source activity while retaining published rows and selection.
+    /// Restoring the picker resumes its sources through their existing update path.
     pub(crate) fn suspend(&mut self) {
+        self.rendered_results = None;
+        self.quicklist_task.cancel();
+        self.query_options.needs_refresh |= self.query_options.pending.is_some()
+            || (self.query_options.asynchronous.is_some() && self.results.is_refreshing())
+            || (self.dynamic_query.is_some() && !self.has_file_source());
+        self.cancel_query_options();
         self.keys.clear();
+        self.cancel_replacement();
+        self.results.version.fetch_add(1, atomic::Ordering::Relaxed);
+        self.results.discard_pending();
+        self.results.spare_matcher = None;
+
+        if let Some(query) = &mut self.dynamic_query {
+            query.suspend();
+        }
+        if let Some(updates) = &mut self.updates {
+            updates.suspend();
+        }
         self.poll = None;
-        if let Some(updates) = &mut self.file_updates {
-            updates.stop();
+        self.search_started = None;
+        self.preview.cancel_loads(None);
+        if let Some(preview) = &mut self.custom_preview {
+            preview.cancel();
         }
     }
 
@@ -549,12 +597,27 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         self
     }
 
+    /// Highlight visible matches of the primary regex query in the file preview.
+    pub fn with_search_preview(mut self) -> Self {
+        self.preview_search = Some(preview::SearchPreview::default());
+        self
+    }
+
     /// Defines how the contents of the picker are transformed into quicklist entries.
     pub fn with_quicklist(
         mut self,
         quicklist_fn: impl Fn(&Editor, &T) -> Option<QuicklistEntry> + 'static,
     ) -> Self {
         self.quicklist_fn = Some(Box::new(quicklist_fn));
+        self
+    }
+
+    /// Resolve a snapshot of matched items when the user explicitly exports them.
+    pub(crate) fn with_quicklist_batch(
+        mut self,
+        callback: impl Fn(&mut Context, Vec<&T>, event::TaskHandle) + 'static,
+    ) -> Self {
+        self.quicklist_batch_fn = Some(Box::new(callback));
         self
     }
 
@@ -566,6 +629,12 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
     pub fn with_initial_cursor(mut self, cursor: u32) -> Self {
         self.results.cursor = cursor;
         self
+    }
+
+    fn dynamic_query_pending(&self) -> bool {
+        self.dynamic_query
+            .as_ref()
+            .is_some_and(DynamicQuery::is_pending)
     }
 
     pub fn with_dynamic_query(
@@ -581,19 +650,18 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             self.results.version.clone(),
         )
         .spawn();
-        let event = DynamicQueryChange {
-            query: self.primary_query(),
-            // Treat the initial query as a paste.
-            is_paste: true,
-        };
-        event::send_blocking(&handler, event);
-        self.dynamic_query_pending = true;
-        self.dynamic_query_handler = Some(handler);
+        self.dynamic_query = Some(DynamicQuery::new(handler, self.primary_query()));
         self
     }
 
     pub fn with_default_action(mut self, action: Action) -> Self {
         self.default_action = action;
+        self
+    }
+
+    /// Override the preview target for bulk opening.
+    pub(crate) fn with_open_all_target(mut self, target: OpenTargetFn<T>) -> Self {
+        self.open_all_target = Some(target);
         self
     }
 
@@ -720,10 +788,10 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
     }
 
     fn replace_options(&mut self, options: Vec<T>, editor_data: D, editor: &Editor) {
+        self.cancel_query_options();
+        self.query_options.needs_refresh = false;
         if self.on_close.is_some() {
-            if let Some(updates) = &mut self.file_updates {
-                updates.stop();
-            }
+            self.invalidate_source(updates::Invalidation::Refresh);
             // Keep the old filtered snapshot until publication so expansion can
             // resolve the selected node before exposing the unfiltered tree.
             self.refresh_options(options, Arc::new(editor_data));
@@ -750,13 +818,11 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
     }
 
     fn reset_options(&mut self, options: Vec<T>, editor_data: D) {
-        if let Some(updates) = &mut self.file_updates {
-            if self.query_options.is_some() {
-                updates.query_changed();
-            } else {
-                updates.stop();
-            }
-        }
+        self.invalidate_source(if self.query_options.synchronous.is_some() {
+            updates::Invalidation::Query
+        } else {
+            updates::Invalidation::Refresh
+        });
         self.results.discard_pending();
         self.reset_options_shared(options, Arc::new(editor_data));
     }
@@ -850,8 +916,13 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
 
     pub(super) fn refresh_query_options(&mut self, editor: &Editor, preserve_selection: bool) {
         self.publish_options();
-        let preserve_selection = preserve_selection && !self.results.is_refreshing();
-        if let Some(source) = &self.query_options {
+        let preserve_selection = preserve_selection
+            && self.query_options.pending.is_none()
+            && !self.results.is_refreshing();
+        if self.start_query_options(editor, preserve_selection) {
+            return;
+        }
+        if let Some(source) = &self.query_options.synchronous {
             let result = source(
                 editor,
                 &self.primary_query(),
@@ -864,8 +935,9 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
 
     /// Reveal an owner-selected item, clearing any filter that could hide it.
     pub(super) fn reveal_query_item(&mut self, editor: &Editor, item: &T) {
+        self.cancel_query_options();
         self.publish_options();
-        if let Some(source) = &self.query_options {
+        if let Some(source) = &self.query_options.synchronous {
             let result = source(editor, "", &self.results.editor_data, Some(item));
             self.prompt.clear(editor);
             self.handle_prompt_change(false);
@@ -881,18 +953,12 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
     ) {
         match result {
             Ok((options, data, cursor)) => {
-                if let Some(updates) = &mut self.file_updates {
-                    updates.query_changed();
+                self.invalidate_source(updates::Invalidation::Query);
+                let data = Arc::new(data);
+                let injector = self.prepare_query_options(data.clone(), cursor, preserve_selection);
+                for item in options {
+                    inject_nucleo_item(&injector, &self.columns, item, &data);
                 }
-                self.refresh_options(options, Arc::new(data));
-                let pending = self.results.pending_options.as_mut().unwrap();
-                pending.preserve_selection = preserve_selection;
-                pending.cursor = Some(cursor as u32);
-                if !preserve_selection {
-                    self.results.offset = 0;
-                }
-                self.matching = true;
-                self.redraw.request();
             }
             Err(error) => editor.status_sender().report_blocking(error),
         }
@@ -905,7 +971,8 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         if self.query == old_query {
             return false;
         }
-        if self.query_options.is_some() {
+        self.quicklist_task.cancel();
+        if self.query_options.synchronous.is_some() {
             return true;
         }
         // If the query has meaningfully changed, reset the cursor to the top of the results.
@@ -916,16 +983,13 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
                 .get(&self.columns[self.primary_column].name)
                 .map(|pattern| &**pattern)
                 .unwrap_or_default();
-        if primary_changed && self.dynamic_query_handler.is_some() {
-            if self.results.pending_options.is_some()
-                && let Some(updates) = &mut self.file_updates
-            {
-                updates.stop();
+        if primary_changed && self.dynamic_query.is_some() {
+            if self.results.pending_options.is_some() {
+                self.invalidate_source(updates::Invalidation::Refresh);
             }
             self.results.discard_pending();
 
-            self.query_refresh = false;
-            self.query_needs_refresh = false;
+            self.query_options.needs_refresh = false;
         } else if let Some(pending) = &mut self.results.pending_options {
             pending.preserve_selection = false;
         }
@@ -952,32 +1016,26 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             let is_append = pattern.starts_with(old_pattern);
             self.results.reparse(i, pattern, is_append);
         }
-        // If this is a dynamic picker, notify the query hook that the primary
-        // query might have been updated.
-        if let Some(handler) = &self.dynamic_query_handler {
-            let previous = old_query
-                .get(&self.columns[self.primary_column].name)
-                .map(|pattern| &**pattern)
-                .unwrap_or_default();
-            if &*self.primary_query() != previous {
-                self.dynamic_query_pending = true;
-                if let Some(updates) = &mut self.editor_updates {
-                    updates.task.cancel();
-                }
-                self.dynamic_query_request.cancel();
-                self.results.invalidate();
-            }
-            let event = DynamicQueryChange {
-                query: self.primary_query(),
-                is_paste,
-            };
-            event::send_blocking(handler, event);
+        // Secondary filters update the debounce input without restarting the source.
+        if primary_changed
+            && self.dynamic_query.is_some()
+            && let Some(updates) = &mut self.updates
+            && updates.kind != updates::SourceKind::Files
+        {
+            updates.task.cancel();
+        }
+        let query = self.primary_query();
+        if let Some(dynamic_query) = &mut self.dynamic_query {
+            dynamic_query.schedule(
+                DynamicQueryChange { query, is_paste },
+                primary_changed.then_some(QueryKind::Replace),
+                &self.results.version,
+            );
         }
         true
     }
 
-    /// Get (cached) preview for the currently selected item. If a document corresponding
-    /// to the path is already open in the editor, it is used instead.
+    /// Prepare the selected file's cache and background loads before rendering.
     fn prepare_preview(
         &mut self,
         editor: &Editor,
@@ -996,7 +1054,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         };
         self.preview_scroll.select(&location);
         self.preview
-            .get::<T, D>(editor, location, jobs, image_picker, image_size);
+            .prepare::<T, D>(editor, location.0, jobs, image_picker, image_size);
     }
 
     fn get_preview<'picker, 'editor>(
@@ -1035,13 +1093,16 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             } else {
                 "ui.text.focus"
             });
-        let highlight_style = cx.editor.theme.get("special").add_modifier(Modifier::BOLD);
+        let highlight_style = cx
+            .editor
+            .theme
+            .get("ui.picker.match")
+            .add_modifier(Modifier::BOLD);
 
         // -- Render the frame:
         // clear area
         let background = cx.editor.theme.get("ui.background");
-        cx.hyperlinks.borrow_mut().clear(area);
-        surface.clear_with(area, background);
+        cx.clear_area(surface, area, background);
 
         let mut block = self.frame(&cx.editor.theme, cx.editor.config().border_style);
         if let Some(title) = &self.title {
@@ -1064,39 +1125,46 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
 
         // -- Render the input bar:
 
-        let count = format!(
-            "{}{}{}/{}",
-            self.case_sensitive.as_ref().map_or("", |toggle| {
-                if toggle.enabled {
-                    "case-sensitive "
-                } else {
-                    "smart-case "
-                }
-            }),
-            if self.dynamic_query_pending
-                || self.matching
-                || self.results.matcher.active_injectors() > 0
+        let active_injectors = self.results.matcher.active_injectors();
+        let source_state = self.results.source.get();
+        let searching = self.dynamic_query_pending()
+            || self.matching
+            || active_injectors > 0
+            || self.query_options.pending.is_some()
+            || self.results.is_refreshing()
+            || self.source_pending();
+        let total = if searching {
+            let now = Instant::now();
+            let started = *self.search_started.get_or_insert(now);
+            cx.request_animation_at(now + spinner::FRAME_INTERVAL);
+            Cow::Borrowed(spinner::frame(now - started))
+        } else {
+            self.search_started = None;
+            if source_state != source::State::Complete
+                || self
+                    .updates
+                    .as_ref()
+                    .is_some_and(|updates| updates.incomplete)
             {
-                "(running) "
+                Cow::Borrowed("?")
             } else {
-                ""
-            },
-            snapshot.matched_item_count(),
-            if self
-                .editor_updates
-                .as_ref()
-                .is_some_and(|updates| updates.incomplete || self.results.is_refreshing())
-            {
-                "?".to_owned()
+                Cow::Owned(snapshot.item_count().to_string())
+            }
+        };
+        let case_label = self.case_sensitive.as_ref().map_or("", |toggle| {
+            if toggle.enabled {
+                "case-sensitive "
             } else {
-                snapshot.item_count().to_string()
-            },
-        );
+                "smart-case "
+            }
+        });
+        let matched = snapshot.matched_item_count();
+        let count = Line::from(format!("{case_label}{matched}/{total}"));
 
         let prompt_area = input_areas.search.clip_left(1);
         let [line_area, count_area, _right_padding] = Layout::horizontal([
             Constraint::Min(0),
-            Constraint::Length(count.len() as u16),
+            Constraint::Length(count.width() as u16),
             Constraint::Length(1),
         ])
         .areas(prompt_area);
@@ -1121,13 +1189,21 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
                 .render(input_areas.search_separator, surface);
         }
         if let Some(status) = self
-            .editor_updates
+            .updates
             .as_ref()
-            .and_then(|updates| updates.status.as_ref())
+            .and_then(|updates| updates.status.as_deref())
+            .or(match source_state {
+                source::State::Failed => Some("Results incomplete; source failed"),
+                source::State::Paused => Some("Results incomplete; loading stopped"),
+                source::State::Loading if active_injectors == 0 => {
+                    Some("Results incomplete; source did not finish")
+                }
+                _ => None,
+            })
         {
             // Source status uses the existing separator so it cannot shrink the query
             // or consume result rows, including when a preview narrows the picker.
-            Paragraph::new(status.as_str())
+            Paragraph::new(status)
                 .style(cx.editor.theme.get("ui.text.inactive"))
                 .render(
                     input_areas.search_separator.clip_left(1).clip_right(1),
@@ -1138,9 +1214,9 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             panel::top_border(sep_style, cx.editor.config().border_style).render(area, surface);
         }
 
-        let rows = inner.height.saturating_sub(self.header_height()) as u32;
-        self.completion_height = rows as u16;
-        let rows = rows.max(1);
+        let mut result_rows = inner.clip_top(self.header_height());
+        self.completion_height = result_rows.height;
+        let rows = u32::from(result_rows.height).max(1);
         self.results.offset = visible_offset(
             self.results.cursor,
             self.results.offset,
@@ -1152,13 +1228,17 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
         let end = offset
             .saturating_add(rows)
             .min(snapshot.matched_item_count());
+        result_rows.height = result_rows.height.min(end.saturating_sub(offset) as u16);
+        if self.on_close.is_none() {
+            self.rendered_results = Some((result_rows, offset));
+        }
         let mut indices = Vec::new();
         self.highlight_matcher.set_kind(if self.file_fn.is_some() {
             fuzzy::MatchKind::Path
         } else {
             fuzzy::MatchKind::Text
         });
-        let source_pattern = self.query_options.as_ref().map(|_| {
+        let source_pattern = self.query_options.synchronous.as_ref().map(|_| {
             nucleo::pattern::Pattern::parse(
                 &self.primary_query(),
                 nucleo::pattern::CaseMatching::Smart,
@@ -1307,8 +1387,7 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
 
     fn render_preview(&mut self, area: Rect, surface: &mut Surface, cx: &mut DrawContext) {
         let background = cx.editor.theme.get("ui.background");
-        cx.hyperlinks.borrow_mut().clear(area);
-        surface.clear_with(area, background);
+        cx.clear_area(surface, area, background);
 
         let block = panel::horizontally_padded(&cx.editor.theme, cx.editor.config().border_style);
         let inner = block.inner(area);
@@ -1328,80 +1407,77 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             preview.render(item, inner, surface, cx);
             return;
         }
+        let pattern = self.primary_query();
+        let smart_case = self
+            .case_sensitive
+            .as_ref()
+            .map_or(cx.editor.config().search.smart_case, |toggle| {
+                !toggle.enabled
+            });
+        let search = self
+            .preview_search
+            .as_mut()
+            .and_then(|search| search.query(pattern, smart_case));
         if let Some((preview, range, scroll)) = self.get_preview(cx.editor) {
-            render_preview_content(preview, range, scroll, inner, surface, cx);
+            render_preview_content(
+                preview,
+                range,
+                search.as_deref(),
+                scroll,
+                inner,
+                surface,
+                cx,
+            );
         }
     }
 
-    pub(super) fn execute_actions(
-        &mut self,
-        actions: &[PickerAction],
-        ctx: &mut Context,
-    ) -> EventResult {
-        let close_fn = |picker: &mut Self, after: Option<compositor::Callback>| {
-            if let Some(on_close) = picker.on_close {
-                return EventResult::Consumed(Some(Box::new(move |compositor, cx| {
-                    on_close(compositor, cx);
-                    if let Some(after) = after {
-                        after(compositor, cx);
-                    }
-                })));
-            }
-            picker.cancel_replacement();
-            picker.query_needs_refresh =
-                picker.dynamic_query_handler.is_some() && picker.file_updates.is_none();
-            picker.results.discard_pending();
-            picker.results.spare_matcher = None;
-
-            picker.dynamic_query_pending = false;
-            picker.query_refresh = false;
-            picker.dynamic_query_request.cancel();
-            if let Some(updates) = &mut picker.editor_updates {
-                updates.task.cancel();
-                updates.resumed = true;
-            }
-            picker.poll = None;
-            if let Some(updates) = &mut picker.file_updates {
-                updates.stop();
-            }
-            picker.preview.cancel_loads(None);
-            if let Some(preview) = &mut picker.custom_preview {
-                preview.cancel();
-            }
+    fn close_callback(&mut self, after: Option<compositor::Callback>) -> compositor::Callback {
+        let close: compositor::Callback = if let Some(on_close) = self.on_close {
+            Box::new(on_close)
+        } else {
+            self.suspend();
             // if the picker is very large don't store it as last_picker to avoid
             // excessive memory consumption
-            let callback: compositor::Callback =
-                if picker.results.matcher.snapshot().item_count() > 1_000_000 {
-                    Box::new(|compositor: &mut Compositor, _ctx| {
-                        // remove the layer
-                        compositor.pop();
-                    })
-                } else {
-                    // stop streaming in new items in the background, really we should
-                    // be restarting the stream somehow once the picker gets
-                    // reopened instead (like for an FS crawl) that would also remove the
-                    // need for the special case above but that is pretty tricky
-                    picker
-                        .results
-                        .version
-                        .fetch_add(1, atomic::Ordering::Relaxed);
-                    Box::new(|compositor: &mut Compositor, _ctx| {
-                        // remove the layer
-                        compositor.last_picker = compositor.pop();
-                    })
-                };
-            EventResult::Consumed(Some(Box::new(move |compositor, cx| {
-                callback(compositor, cx);
-                if let Some(after) = after {
-                    after(compositor, cx);
-                }
-            })))
+            if self.results.matcher.snapshot().item_count() > 1_000_000 {
+                Box::new(|compositor, _| {
+                    compositor.pop();
+                })
+            } else {
+                Box::new(|compositor, _| {
+                    compositor.last_picker = compositor.pop();
+                })
+            }
         };
+        Box::new(move |compositor, cx| {
+            close(compositor, cx);
+            if let Some(after) = after {
+                after(compositor, cx);
+            }
+        })
+    }
+
+    fn execute_actions(&mut self, actions: &[PickerAction], ctx: &mut Context) -> EventResult {
+        self.execute_actions_with_steps(actions, 1, ctx)
+    }
+
+    pub(super) fn execute_actions_with_steps(
+        &mut self,
+        actions: &[PickerAction],
+        steps: u32,
+        ctx: &mut Context,
+    ) -> EventResult {
+        let close_fn =
+            |picker: &mut Self, after| EventResult::Consumed(Some(picker.close_callback(after)));
 
         // A restored picker can receive input before its first redraw.
-        self.refresh_from_editor(ctx.editor);
-        if self.query_options.is_some() {
-            self.results.matcher.tick(10);
+        // Resume its query before any action can use the previous published rows.
+        if self.query_options.needs_refresh {
+            self.refresh_query_if_changed(ctx.editor);
+        }
+        self.poll_query_options(ctx.editor);
+        self.refresh_source(ctx.editor);
+        if self.query_options.synchronous.is_some() {
+            self.results.tick(10);
         }
         if self.on_close.is_some() {
             if let Some(pending) = &mut self.results.pending_options {
@@ -1427,17 +1503,17 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             }
             // Keep navigation available while replacements load or a resumed
             // picker waits for its old matcher before checking the current source.
-            if (self.results.is_refreshing()
-                || self
-                    .editor_updates
-                    .as_ref()
-                    .is_some_and(|updates| updates.resumed))
+            if (self.query_options.needs_refresh
+                || self.query_options.pending.is_some()
+                || self.results.is_refreshing()
+                || self.updates.as_ref().is_some_and(|updates| updates.resumed))
                 && matches!(
                     action,
                     PickerAction::Accept
                         | PickerAction::AcceptKeepOpen
                         | PickerAction::AcceptHorizontalSplit
                         | PickerAction::AcceptVerticalSplit
+                        | PickerAction::OpenAll
                         | PickerAction::Item(_)
                         | PickerAction::PopulateQuicklist
                 )
@@ -1484,10 +1560,10 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
             }
             match action {
                 PickerAction::MoveUp => {
-                    self.move_by(1, Direction::Backward);
+                    self.move_by(steps, Direction::Backward);
                 }
                 PickerAction::MoveDown => {
-                    self.move_by(1, Direction::Forward);
+                    self.move_by(steps, Direction::Forward);
                 }
                 PickerAction::PageDown => {
                     self.page_down();
@@ -1501,6 +1577,14 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
                 PickerAction::MoveEnd => {
                     self.to_end();
                 }
+                PickerAction::ToggleLoading => {
+                    if let Some(updates) = &mut self.updates
+                        && updates.kind == updates::SourceKind::Paged
+                    {
+                        updates.toggle_loading = true;
+                        self.redraw.request();
+                    }
+                }
                 PickerAction::Cancel => {
                     if self.replacement_pending() {
                         ctx.editor.clear_status();
@@ -1511,6 +1595,18 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
                     // Pickers can provide explicit quicklist entries when they have
                     // more precise jump data. Everything else falls back to preview
                     // locations, which are still usually just path + line span.
+                    if let Some(callback) = &self.quicklist_batch_fn {
+                        let snapshot = self.results.matcher.snapshot();
+                        callback(
+                            ctx,
+                            snapshot
+                                .matched_items(0..snapshot.matched_item_count())
+                                .map(|item| item.data)
+                                .collect(),
+                            self.quicklist_task.restart(),
+                        );
+                        continue;
+                    }
                     let entries = self.quicklist_entries(ctx.editor);
                     let count = entries.len();
                     ctx.editor.replace_quicklist(entries);
@@ -1522,6 +1618,8 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
                             .set_status(format!("Quicklist populated with {count} entries"));
                     }
                 }
+                PickerAction::OpenAll if self.supports_open_all() => return self.open_all(ctx),
+                PickerAction::OpenAll => {}
                 PickerAction::AcceptKeepOpen => {
                     if let Some(option) = self.selection() {
                         let result = (self.callback_fn)(
@@ -1693,15 +1791,18 @@ impl<T: 'static + Send + Sync, D: 'static + Send + Sync> Picker<T, D> {
 
 impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I, D> {
     fn has_pending_render(&self) -> bool {
-        self.matching || (self.on_close.is_some() && self.results.is_refreshing())
+        self.matching
+            || self.query_options.needs_refresh
+            || self.query_options.pending.is_some()
+            || (self.on_close.is_some() && self.results.is_refreshing())
     }
 
     fn update(&mut self, area: Rect, cx: &mut Context) {
+        self.rendered_results = None;
         let render_preview = self.preview_visible(area);
 
         let poll = &cx.editor.config().files.reload.poll;
-        if (render_preview || self.file_updates.is_some() || self.query_updates.is_some())
-            && poll.enable
+        if (render_preview || self.has_file_source() || self.query_updates.is_some()) && poll.enable
         {
             let interval = std::time::Duration::from_millis(poll.interval.max(100));
             if self
@@ -1722,13 +1823,13 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
             self.poll = None;
         }
 
+        self.poll_query_options(cx.editor);
         self.poll_replacement(cx);
-        self.refresh_files(cx.editor);
         self.refresh_query_if_changed(cx.editor);
-        self.refresh_from_editor(cx.editor);
+        self.refresh_source(cx.editor);
 
         self.publish_options();
-        let status = self.results.matcher.tick(10);
+        let status = self.results.tick(10);
         let snapshot = self.results.matcher.snapshot();
         if status.changed {
             self.results.cursor = self
@@ -1796,33 +1897,42 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
 
     fn handle_event(&mut self, event: &Event, ctx: &mut Context) -> EventResult {
         let key_event = match event {
-            Event::Key(event) => *event,
+            Event::Key(event) => {
+                self.rendered_results = None;
+                *event
+            }
             Event::Paste(..) => {
+                self.rendered_results = None;
                 self.keys.clear();
                 return self.prompt_handle_event(event, ctx);
             }
             Event::Resize(..) => {
+                self.rendered_results = None;
                 self.preview_area = None;
                 return EventResult::Consumed(None);
             }
             // Picker is a modal and should consume mouse events so clicks don't fall
             // through to the editor underneath
             Event::Mouse(mouse) => {
-                use ui_core::input::MouseEventKind;
-                if self.preview_area.is_some_and(|area| {
-                    mouse.column >= area.left()
-                        && mouse.column < area.right()
-                        && mouse.row >= area.top()
-                        && mouse.row < area.bottom()
-                }) {
+                let position = Position::new(mouse.column, mouse.row);
+                if self
+                    .preview_area
+                    .is_some_and(|area| area.contains(position))
+                {
                     let action = match mouse.kind {
                         MouseEventKind::ScrollDown => Some(PickerAction::PreviewScrollDown),
                         MouseEventKind::ScrollUp => Some(PickerAction::PreviewScrollUp),
                         _ => None,
                     };
                     if let Some(action) = action {
+                        self.rendered_results = None;
                         return self.execute_actions(&[action], ctx);
                     }
+                } else if mouse.kind == MouseEventKind::Down(MouseButton::Left)
+                    && let Some((area, first)) = self.rendered_results
+                    && area.contains(position)
+                {
+                    self.results.cursor = first + u32::from(mouse.row - area.y);
                 }
                 return EventResult::Consumed(None);
             }
@@ -1838,6 +1948,9 @@ impl<I: 'static + Send + Sync, D: 'static + Send + Sync> Component for Picker<I,
             .keys
             .lookup((self.keymap)(&ctx.config.current.component_keys), key_event)
         {
+            Lookup::Actions([PickerAction::OpenAll]) if !self.supports_open_all() => {
+                return self.prompt_handle_event(event, ctx);
+            }
             Lookup::Actions(actions) => actions,
             Lookup::Pending => return EventResult::Consumed(None),
             Lookup::Unbound => return self.prompt_handle_event(event, ctx),
@@ -2090,29 +2203,89 @@ mod tests {
         assert_eq!(visible_column_widths(&columns), [Constraint::Length(4)]);
     }
 
+    #[tokio::test]
+    async fn left_click_selects_the_rendered_picker_row_after_paging() -> anyhow::Result<()> {
+        use super::{test::*, *};
+        use std::cell::Cell;
+        use std::rc::Rc;
+        use ui_core::input::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+
+        let mut app = application(false)?;
+        let config = crate::config::Config::default();
+        let accepted = Rc::new(Cell::new(None));
+        let recorded = accepted.clone();
+        let mut picker = Picker::new(
+            app.editor.redraw().clone(),
+            [
+                Column::new("name", |item: &u32, _| format!("entry-{item:02}").into()),
+                Column::new("kind", |_, _| "file".into()),
+            ],
+            0,
+            0..20,
+            (),
+            move |_, item, _| recorded.set(Some(*item)),
+        );
+        until(&mut picker, &mut app, |picker| items(picker).count() == 20).await?;
+        let area = Rect::new(3, 2, 42, 8);
+        frame_with_area(&mut picker, &mut app, &config, area);
+        event_with_config(
+            &mut picker,
+            &mut app,
+            &config,
+            Event::Key("pagedown".parse()?),
+        );
+        let surface = frame_with_area(&mut picker, &mut app, &config, area);
+        let selected = *picker.selection().unwrap();
+        assert!(selected > 0);
+
+        let target = selected + 1;
+        let row_containing = |label: &str| {
+            (area.top()..area.bottom())
+                .find(|&row| {
+                    (area.left()..area.right())
+                        .map(|column| surface[(column, row)].symbol())
+                        .collect::<String>()
+                        .contains(label)
+                })
+                .unwrap()
+        };
+        let click = |row| {
+            Event::Mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: area.x + 5,
+                row,
+                modifiers: KeyModifiers::empty(),
+            })
+        };
+        event_with_config(
+            &mut picker,
+            &mut app,
+            &config,
+            click(row_containing("name")),
+        );
+        assert_eq!(picker.selection(), Some(&selected));
+        event_with_config(
+            &mut picker,
+            &mut app,
+            &config,
+            click(row_containing(&format!("entry-{target:02}"))),
+        );
+        assert_eq!(picker.selection(), Some(&target));
+        assert_eq!(accepted.get(), None);
+        event_with_config(&mut picker, &mut app, &config, Event::Key("ret".parse()?));
+        assert_eq!(accepted.get(), Some(target));
+        Ok(())
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn refresh_preserves_cursor_and_blocks_row_actions_until_matching_finishes(
     ) -> anyhow::Result<()> {
         use super::*;
-        use crate::{application::TestApplication, config::Config as AppConfig, job::Jobs};
+        use crate::{config::Config as AppConfig, job::Jobs};
         use std::{cell::RefCell, rc::Rc, time::Duration};
 
-        let mut config = AppConfig::default();
-        config.editor.files.watch.enable = false;
-        config.editor.files.watch.watch_vcs = false;
-        let syntax = language::syntax::Loader::new(
-            language_config::Configuration {
-                language: vec![],
-                language_server: Default::default(),
-            },
-            Default::default(),
-        )?;
-        let mut app = TestApplication::new(
-            Default::default(),
-            config.clone(),
-            syntax,
-            workspace::trust::WorkspaceTrust::fully_trusted(loader::workspace_trust_dir()),
-        )?;
+        let config = AppConfig::default();
+        let mut app = super::test::application(false)?;
         let mut jobs = Jobs::new();
         let updates = tokio::sync::mpsc::unbounded_channel().0;
         let mut cx = Context {
@@ -2139,7 +2312,7 @@ mod tests {
             0,
             [1, 2, 3],
             (),
-            move |_, item, _| {
+            move |_, item, _, _| {
                 recorded.borrow_mut().push(*item);
                 PickerCallbackResult::Refresh {
                     options: vec![1, 2],
@@ -2232,7 +2405,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn resumed_picker_blocks_stale_row_actions_while_matcher_is_busy() -> anyhow::Result<()> {
         use super::*;
-        use crate::{application::TestApplication, config::Config as AppConfig, job::Jobs};
+        use crate::{config::Config as AppConfig, job::Jobs};
         use std::{
             cell::RefCell,
             rc::Rc,
@@ -2240,22 +2413,8 @@ mod tests {
             time::Duration,
         };
 
-        let mut config = AppConfig::default();
-        config.editor.files.watch.enable = false;
-        config.editor.files.watch.watch_vcs = false;
-        let syntax = language::syntax::Loader::new(
-            language_config::Configuration {
-                language: vec![],
-                language_server: Default::default(),
-            },
-            Default::default(),
-        )?;
-        let mut app = TestApplication::new(
-            Default::default(),
-            config.clone(),
-            syntax,
-            workspace::trust::WorkspaceTrust::fully_trusted(loader::workspace_trust_dir()),
-        )?;
+        let config = AppConfig::default();
+        let mut app = super::test::application(false)?;
         let mut jobs = Jobs::new();
         let updates = tokio::sync::mpsc::unbounded_channel().0;
         let mut cx = Context {
@@ -2303,7 +2462,7 @@ mod tests {
             0,
             Arc::new(()),
             Arc::new(AtomicUsize::new(0)),
-            move |_, item, _| {
+            move |_, item, _, _| {
                 accepted.borrow_mut().push(*item);
                 PickerCallbackResult::KeepOpen
             },
@@ -2364,9 +2523,7 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
                 picker.update_and_render(area, &mut Surface::empty(area), &mut cx);
-                if !picker.results.is_refreshing()
-                    && !picker.editor_updates.as_ref().unwrap().resumed
-                {
+                if !picker.results.is_refreshing() && !picker.updates.as_ref().unwrap().resumed {
                     break;
                 }
                 tokio::task::yield_now().await;

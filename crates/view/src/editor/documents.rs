@@ -1,20 +1,87 @@
 //! Document registration, loading, view binding, and closure.
 
-use std::{io::stdin, path::Path};
+use std::{
+    io::{self, stdin},
+    path::Path,
+};
+
+use editor_config::FilesConfig;
+use vcs::{DiffProviderRegistry, DocumentVcs};
+use workspace::WorkspaceTrust;
 
 use anyhow::Error;
 use editor_core::Selection;
+use lsp_client::LanguageServerId;
 use workspace::trust::TrustQuery;
 
 use crate::{
-    document::DocumentOpenError,
+    document::{DocumentOpenError, FileContents},
     editor::{Action, CloseError},
-    events::{DocumentDidClose, DocumentDidOpen, DocumentFocusLost},
+    events::{DocumentDidClose, DocumentDidOpen, DocumentFocusLost, EditorWillExit},
     Document, DocumentId, Editor, View, ViewId,
 };
 
+/// Filesystem inputs that can be used without holding the editor on a worker thread.
+pub struct FileLoader {
+    config: FilesConfig,
+    trust: WorkspaceTrust,
+    vcs: DiffProviderRegistry,
+}
+
+/// Loaded content and repository decorations awaiting registration in the editor.
+pub struct LoadedFile {
+    contents: FileContents,
+    vcs: DocumentVcs,
+}
+
+impl LoadedFile {
+    /// Decoded content for text files.
+    pub fn text(&self) -> Option<&editor_core::Rope> {
+        self.contents.text()
+    }
+}
+
+impl FileLoader {
+    pub fn load(
+        &self,
+        path: &Path,
+        cancel: &event::TaskHandle,
+    ) -> Result<LoadedFile, DocumentOpenError> {
+        self.load_with_initial_line(path, None, Some(cancel))
+    }
+
+    fn load_with_initial_line(
+        &self,
+        path: &Path,
+        initial_line: Option<&str>,
+        cancel: Option<&event::TaskHandle>,
+    ) -> Result<LoadedFile, DocumentOpenError> {
+        let contents = FileContents::read(path, None, &self.config, initial_line, cancel)?;
+        if cancel.is_some_and(event::TaskHandle::is_canceled) {
+            return Err(io::Error::other("File open cancelled").into());
+        }
+        let workspace = contents
+            .path
+            .parent()
+            .map(workspace::ResolvedWorkspace::resolve)
+            .unwrap_or_else(workspace::ResolvedWorkspace::current);
+        let trusted = self
+            .trust
+            .query(workspace.root(), TrustQuery::Git)
+            .is_trusted();
+        let vcs = self
+            .vcs
+            .inspect_file(&contents.path, trusted, !contents.is_binary());
+        Ok(LoadedFile { contents, vcs })
+    }
+}
+
 impl Editor {
     pub(super) fn replace_document_in_view(&mut self, current_view: ViewId, doc_id: DocumentId) {
+        let previous = self.tree.get(current_view).document_id();
+        if previous != doc_id {
+            self.remember_file_position(previous, current_view);
+        }
         let scrolloff = self.config().scroll.padding;
         let view = self.tree.get_mut(current_view);
 
@@ -28,9 +95,14 @@ impl Editor {
         view.ensure_cursor_in_view(doc, scrolloff)
     }
 
-    pub fn switch(&mut self, id: DocumentId, action: Action) {
-        use crate::tree::Layout;
+    /// Move a document to a zero-based buffer position, clamping to the last buffer.
+    pub fn move_document(&mut self, id: DocumentId, position: usize) {
+        if self.documents.move_to(id, position) {
+            self.redraw().request();
+        }
+    }
 
+    pub fn switch(&mut self, id: DocumentId, action: Action) {
         if !self.documents.contains_key(&id) {
             log::error!("cannot switch to document that does not exist (anymore)");
             return;
@@ -43,16 +115,8 @@ impl Editor {
         let focus_lost = match action {
             Action::Replace => {
                 let (view, doc) = current_ref!(self);
-                // If the current view is an empty scratch buffer and is not displayed in any other views, delete it.
-                // Boolean value is determined before the call to `view_mut` because the operation requires a borrow
-                // of `self.tree`, which is mutably borrowed when `view_mut` is called.
-                let remove_empty_scratch = !doc.is_modified() && !doc.is_virtual()
-                    && !doc.is_content_readonly()
-                    // If the buffer has no path and is not modified, it is an empty scratch buffer.
-                    && doc.path().is_none()
-                    // If the buffer we are changing to is not this buffer
-                    && id != doc.id
-                    // Ensure the buffer is not displayed in any other splits.
+                let remove_empty_scratch = id != doc.id
+                    && doc.is_disposable_scratch()
                     && !self
                         .tree
                         .traverse()
@@ -64,7 +128,6 @@ impl Editor {
 
                 // Append any outstanding changes to history in the old document.
                 doc.commit_changes();
-                view.sync_changes(doc);
 
                 let closed = if remove_empty_scratch {
                     // Copy `doc.id` into a variable before calling `self.documents.remove`, which requires a mutable
@@ -73,7 +136,6 @@ impl Editor {
                     let closed = self.documents.remove(&id).unwrap();
                     self.writes.close_document(id);
 
-                    // Remove the scratch buffer from any jumplists
                     for (view, _) in self.tree.views_mut() {
                         view.remove_document(&id);
                     }
@@ -81,15 +143,10 @@ impl Editor {
                 } else {
                     let jump = (view.doc, doc.selection(view.id).clone());
                     view.push_jump(doc, jump);
-                    // Set last accessed doc if it is a different document
                     if doc.id != id {
-                        view.add_to_history(view.doc);
-                        // Set last modified doc if modified and last modified doc is different
-                        if std::mem::take(&mut doc.modified_since_accessed)
-                            && view.last_modified_docs[0] != Some(view.doc)
-                        {
-                            view.last_modified_docs = [Some(view.doc), view.last_modified_docs[0]];
-                        }
+                        view.record_document_access(std::mem::take(
+                            &mut doc.modified_since_accessed,
+                        ));
                     }
                     None
                 };
@@ -118,11 +175,14 @@ impl Editor {
                 doc.mark_as_focused();
                 return;
             }
-            Action::HorizontalSplit | Action::VerticalSplit => {
+            Action::Split(direction) => {
                 let focus_lost = self
                     .tree
                     .try_get(self.tree.focus())
                     .map(|view| (view.doc, view.id));
+                if let Some((doc, view)) = focus_lost {
+                    self.remember_file_position(doc, view);
+                }
                 // Copy only persistent selection/viewport state. Feature sessions and
                 // transient overlays continue to belong to the originating view.
                 let source = self
@@ -137,14 +197,7 @@ impl Editor {
                 let view = source.cloned().unwrap_or_else(|| {
                     View::new(id, self.config().gutters.clone(), self.redraw().clone())
                 });
-                let view_id = self.tree.split(
-                    view,
-                    match action {
-                        Action::HorizontalSplit => Layout::Horizontal,
-                        Action::VerticalSplit => Layout::Vertical,
-                        _ => unreachable!(),
-                    },
-                );
+                let view_id = self.tree.split(view, direction);
                 let doc = doc_mut!(self, &id);
                 if let Some((selection, offset)) = state {
                     // Install the viewport before selection observers inspect the new split.
@@ -255,63 +308,132 @@ impl Editor {
 
     // ??? possible use for integration tests
     pub fn open(&mut self, path: &Path, action: Action) -> Result<DocumentId, DocumentOpenError> {
+        self.open_with_initial_line(path, action, None)
+    }
+
+    /// Supply the first line for a new file without changing existing files or buffers.
+    pub fn open_with_initial_line(
+        &mut self,
+        path: &Path,
+        action: Action,
+        initial_line: Option<&str>,
+    ) -> Result<DocumentId, DocumentOpenError> {
         let path = stdx::path::canonicalize(path);
-        let id = self.document_id_by_path(&path);
+        if let Some(id) = self.document_id_by_path(&path) {
+            self.switch(id, action);
+            return Ok(id);
+        }
 
-        let id = if let Some(id) = id {
-            id
-        } else {
-            self.ensure_path_not_writing(&path)?;
-            let mut doc = Document::open(
-                &path,
-                None,
-                true,
-                self.config.clone(),
-                self.syn_loader.load_full(),
-            )?;
+        self.ensure_path_not_writing(&path)?;
+        let file = self
+            .file_loader()
+            .load_with_initial_line(&path, initial_line, None)?;
+        Ok(self.register_file(file, action))
+    }
 
-            let diagnostics =
-                Editor::doc_diagnostics(&self.language_servers, &self.diagnostics, &doc);
-            doc.replace_language_server_diagnostics(diagnostics);
+    pub fn file_loader(&self) -> FileLoader {
+        FileLoader {
+            config: self.config().files.clone(),
+            trust: self.workspace_trust.clone(),
+            vcs: self.diff_providers.clone(),
+        }
+    }
 
-            let trust_full = self
-                .workspace_trust
-                .query(doc.workspace_root(), TrustQuery::Git)
-                .is_trusted();
-            let vcs = self
-                .diff_providers
-                .inspect_file(&path, trust_full, !doc.is_binary());
-            doc.set_version_control_head(vcs.head_name);
+    /// Reuse a buffer registered while the disk read was running.
+    pub fn finish_file_open(
+        &mut self,
+        file: LoadedFile,
+        action: Action,
+    ) -> Result<DocumentId, DocumentOpenError> {
+        let path = &file.contents.path;
+        if let Some(id) = self.document_id_by_path(path) {
+            self.switch(id, action);
+            return Ok(id);
+        }
 
-            let id = self.new_document(doc);
-            if let Some(diff_base) = vcs.diff_base {
-                self.document_mut(id).unwrap().set_diff_base(diff_base);
+        self.ensure_path_not_writing(path)?;
+        if !file.contents.is_current() {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                format!("{} changed while opening; try again", path.display()),
+            )
+            .into());
+        }
+        Ok(self.register_file(file, action))
+    }
+
+    fn register_file(&mut self, file: LoadedFile, action: Action) -> DocumentId {
+        let LoadedFile { contents, vcs } = file;
+        let mut document =
+            contents.into_document(self.config.clone(), self.syn_loader.load_full(), true);
+        let diagnostics =
+            Editor::doc_diagnostics(&self.language_servers, &self.diagnostics, &document);
+        document.replace_language_server_diagnostics(diagnostics);
+        document.set_version_control_head(vcs.head_name);
+        self.restore_file_position(&mut document);
+        if !document.is_binary()
+            && let Some(store) = &self.undo_store
+            && let Some(path) = document.path()
+            && let Some(history) = store.load(path, document.text())
+        {
+            if document.buffer.restore_undo(history) {
+                document.reset_modified();
+            } else {
+                log::warn!("Ignoring invalid persistent undo for {:?}", document.path());
             }
-            self.launch_language_servers(id);
+        }
 
-            self.events()
-                .clone()
-                .dispatch(DocumentDidOpen {
-                    editor: self,
-                    doc: id,
-                })
-                .report_to(self.status_sender());
+        let id = self.new_document(document);
+        if let Some(diff_base) = vcs.diff_base {
+            self.document_mut(id).unwrap().set_diff_base(diff_base);
+        }
+        self.launch_language_servers(id);
 
-            id
-        };
-
+        self.events()
+            .clone()
+            .dispatch(DocumentDidOpen {
+                editor: self,
+                doc: id,
+            })
+            .report_to(self.status_sender());
         self.switch(id, action);
+        id
+    }
 
-        Ok(id)
+    /// Set up persistent undo for a frontend before it opens any documents.
+    pub fn enable_persistent_undo(&mut self, directory: &Path) {
+        self.undo_store = Some(super::persistent_undo::UndoStore::new(directory));
     }
 
     pub fn close(&mut self, id: ViewId) {
+        if let Some(view) = self.tree.try_get(id) {
+            self.remember_file_position(view.document_id(), id);
+        }
         // Remove selections for the closed view on all documents.
         for doc in self.documents_mut() {
             doc.remove_view(id);
         }
         self.tree.remove(id);
         self._refresh();
+    }
+
+    pub fn close_view_or_quit(&mut self, id: ViewId) {
+        if self.tree.views().count() == 1 && self.tree.contains(id) {
+            self.quit();
+        } else {
+            self.close(id);
+        }
+    }
+
+    pub fn quit(&mut self) {
+        self.flush_file_history();
+        self.events()
+            .dispatch(EditorWillExit { editor: self })
+            .report_to(self.status_sender());
+        let views: Vec<_> = self.tree.views().map(|(view, _)| view.id).collect();
+        for id in views {
+            self.close(id);
+        }
     }
 
     pub fn close_document(&mut self, doc_id: DocumentId, force: bool) -> Result<(), CloseError> {
@@ -321,6 +443,14 @@ impl Editor {
         };
         if !force && doc.is_modified() {
             return Err(CloseError::BufferModified(doc.display_name().into_owned()));
+        }
+        if let Some((view, _)) = self
+            .tree
+            .views()
+            .filter(|(view, _)| view.doc == doc_id)
+            .max_by_key(|(_, focused)| *focused)
+        {
+            self.remember_file_position(doc_id, view.id);
         }
 
         // This will also disallow any follow-up writes
@@ -339,7 +469,7 @@ impl Editor {
 
                 if view.doc == doc_id {
                     // something was previously open in the view, switch to previous doc
-                    if let Some(prev_doc) = view.docs_access_history.pop() {
+                    if let Some(prev_doc) = view.pop_last_accessed_document() {
                         Some(Action::ReplaceDoc(view.id, prev_doc))
                     } else {
                         // only the document that is being closed was in the view, close it
@@ -423,6 +553,23 @@ impl Editor {
     #[inline]
     pub fn documents_mut(&mut self) -> impl Iterator<Item = &mut Document> {
         self.documents.values_mut()
+    }
+
+    /// Snapshot the IDs of documents opened on this server, including hidden buffers.
+    pub(crate) fn lsp_document_ids(&self, server: LanguageServerId) -> Vec<DocumentId> {
+        self.documents()
+            .filter(|doc| doc.supports_language_server(server))
+            .map(Document::id)
+            .collect()
+    }
+
+    /// Mutably visit documents opened on this server, including during exit hooks.
+    pub(crate) fn lsp_documents_mut(
+        &mut self,
+        server: LanguageServerId,
+    ) -> impl Iterator<Item = &mut Document> {
+        self.documents_mut()
+            .filter(move |doc| doc.supports_language_server(server))
     }
 
     pub fn document_by_path<P: AsRef<Path>>(&self, path: P) -> Option<&Document> {

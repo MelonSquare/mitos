@@ -3,16 +3,7 @@ use std::path::PathBuf;
 use term::application::TestApplication;
 use view::{current_ref, editor::Action};
 
-use super::helpers::{keys, test_config, AppBuilder};
-
-fn screen(app: &TestApplication) -> String {
-    app.terminal_backend()
-        .buffer()
-        .content
-        .iter()
-        .map(|cell| cell.symbol())
-        .collect()
-}
+use super::helpers::{keys, screen, test_config, AppBuilder};
 
 async fn sidebar() -> anyhow::Result<(TestApplication, tempfile::TempDir, PathBuf)> {
     sidebar_with_config(test_config()).await
@@ -27,14 +18,16 @@ async fn selection_follows_files_opened_outside_the_sidebar() -> anyhow::Result<
     {
         return Ok(());
     }
-    let (mut app, _dir, root) = sidebar().await?;
-    keys(&mut app, "/b.txt<ret><ret>").await?;
+    let (mut app, _dir, root) = sidebar_fixture(test_config())?;
+    let first = root.join("b.txt");
+    app.editor.open(&first, Action::Replace)?;
+    keys(&mut app, "<C-w>e<C-e>").await?;
     let name = root.file_name().unwrap().to_str().unwrap();
     let relative = PathBuf::from(name).join("sub").join("deep").join("d.txt");
     keys(&mut app, &format!("<space>f{}<ret>", relative.display())).await?;
     let nested = root.join("sub").join("deep").join("d.txt");
     assert_eq!(current_ref!(app.editor).1.path(), Some(nested.as_path()));
-    for expected in [nested, root.join("b.txt")] {
+    for expected in [nested, first] {
         keys(&mut app, "<C-w>e<A-y><C-e>").await?;
         let selected: Vec<_> = app.editor.registers.read('"').unwrap().collect();
         assert_eq!(
@@ -49,24 +42,133 @@ async fn selection_follows_files_opened_outside_the_sidebar() -> anyhow::Result<
 async fn sidebar_with_config(
     config: term::config::Config,
 ) -> anyhow::Result<(TestApplication, tempfile::TempDir, PathBuf)> {
-    // Keep the fixture under the workspace so it can be reached without changing
-    // the process-wide working directory of concurrently running tests.
-    let dir = tempfile::Builder::new()
-        .prefix("sidebar-fixture-")
-        .tempdir_in(workspace::find_workspace().0)?;
-    let root = stdx::path::canonicalize(dir.path());
-    std::fs::write(root.join("a.txt"), "alpha\n")?;
-    std::fs::write(root.join("b.txt"), "bravo\n")?;
-    std::fs::create_dir_all(root.join("sub/deep"))?;
-    std::fs::write(root.join("sub/c.txt"), "charlie\n")?;
-    std::fs::write(root.join("sub/deep/d.txt"), "delta\n")?;
-    let mut app = AppBuilder::new().with_config(config).build()?;
+    let (mut app, dir, root) = sidebar_fixture(config)?;
     app.editor.open(&root.join("a.txt"), Action::Replace)?;
     keys(&mut app, "<C-w>e").await?;
     let name = root.file_name().unwrap().to_str().unwrap();
     keys(&mut app, &format!("/{name}<ret><ret>")).await?;
     assert!(screen(&app).contains("a.txt"));
     Ok((app, dir, root))
+}
+
+fn sidebar_fixture(
+    config: term::config::Config,
+) -> anyhow::Result<(TestApplication, tempfile::TempDir, PathBuf)> {
+    // Keep the fixture under the workspace so it can be reached without changing
+    // the process-wide working directory of concurrently running tests.
+    let dir = tempfile::Builder::new()
+        .prefix("sidebar-fixture-")
+        .tempdir_in(workspace::ResolvedWorkspace::current().root())?;
+    let root = stdx::path::canonicalize(dir.path());
+    std::fs::write(root.join("a.txt"), "alpha\n")?;
+    std::fs::write(root.join("b.txt"), "bravo\n")?;
+    std::fs::create_dir_all(root.join("sub/deep"))?;
+    std::fs::write(root.join("sub/c.txt"), "charlie\n")?;
+    std::fs::write(root.join("sub/deep/d.txt"), "delta\n")?;
+    let app = AppBuilder::new().with_config(config).build()?;
+    Ok((app, dir, root))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn alt_a_opens_matches_from_the_sidebar_filter() -> anyhow::Result<()> {
+    if super::helpers::isolation::workspace(
+        "test::sidebar::alt_a_opens_matches_from_the_sidebar_filter",
+    )?
+    .is_none()
+    {
+        return Ok(());
+    }
+    let (mut app, _dir, root) = sidebar_fixture(test_config())?;
+    app.editor.open(&root.join("a.txt"), Action::Replace)?;
+    keys(&mut app, "<C-w>e/.txt<A-a>").await?;
+    for name in ["b.txt", "sub/c.txt", "sub/deep/d.txt"] {
+        assert!(app.editor.document_id_by_path(&root.join(name)).is_some());
+    }
+    assert_eq!(app.editor.documents().count(), 4);
+    assert_eq!(app.editor.tree.views().count(), 1);
+    assert!(!screen(&app).contains("File Explorer (filter)"));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn counted_motions_and_goto_jumps_select_sidebar_rows() -> anyhow::Result<()> {
+    if super::helpers::isolation::workspace(
+        "test::sidebar::counted_motions_and_goto_jumps_select_sidebar_rows",
+    )?
+    .is_none()
+    {
+        return Ok(());
+    }
+    let mut config = test_config();
+    config.editor.file_explorer.hidden = true;
+    config.component_keys = term::config::Config::load(
+        Ok(&"[keys.sidebar]\n'2' = 'move_end'\n".to_owned()),
+        Err(term::config::ConfigLoadError::default()),
+    )
+    .unwrap()
+    .component_keys;
+    let (mut app, _dir, root) = sidebar_fixture(config)?;
+    let workspace = root.parent().unwrap();
+    for row in 1..=12 {
+        std::fs::write(workspace.join(format!("row{row:02}.txt")), "")?;
+    }
+    keys(&mut app, "<C-w>e").await?;
+    for (motion, expected) in [
+        ("10j", workspace.join("row10.txt")),
+        ("ge", workspace.join("row12.txt")),
+        ("gg", root.clone()),
+        ("12k", workspace.join("row01.txt")),
+        ("gg38k", workspace.join("row01.txt")),
+        ("2", workspace.join("row12.txt")),
+        ("gg8g<esc>j", workspace.join("row01.txt")),
+    ] {
+        keys(&mut app, &format!("{motion}<A-y>")).await?;
+        let selected: Vec<_> = app.editor.registers.read('"').unwrap().collect();
+        assert_eq!(
+            selected,
+            [stdx::path::get_relative_path(&expected).to_string_lossy()],
+            "{motion}"
+        );
+    }
+    keys(&mut app, "/row10.txt<ret><ret>").await?;
+    assert_eq!(
+        current_ref!(app.editor).1.path(),
+        Some(workspace.join("row10.txt").as_path())
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn folder_folds_keep_nested_expansion_until_collapse_all() -> anyhow::Result<()> {
+    if super::helpers::isolation::workspace(
+        "test::sidebar::folder_folds_keep_nested_expansion_until_collapse_all",
+    )?
+    .is_none()
+    {
+        return Ok(());
+    }
+    let mut config = test_config();
+    config.editor.file_explorer.hidden = true;
+    config.component_keys = term::config::Config::load(
+        Ok(&"[keys.sidebar]\nF6 = 'fold_open'\n".to_owned()),
+        Err(term::config::ConfigLoadError::default()),
+    )
+    .unwrap()
+    .component_keys;
+    let (mut app, _dir, _root) = sidebar_fixture(config)?;
+    keys(&mut app, "<C-w>egg<F6>jzojza").await?;
+    assert!(screen(&app).contains("d.txt"));
+
+    keys(&mut app, "kzczc").await?;
+    assert!(screen(&app).contains("sub/"));
+    assert!(!screen(&app).contains("deep/"));
+    keys(&mut app, "zozo").await?;
+    assert!(screen(&app).contains("d.txt"));
+
+    keys(&mut app, "zCggzo").await?;
+    assert!(screen(&app).contains("sub/"));
+    assert!(!screen(&app).contains("deep/"));
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -476,7 +578,17 @@ async fn creating_in_the_tree_uses_the_selected_directory_and_refreshes_children
     let (mut app, _dir, root) = sidebar().await?;
     keys(&mut app, "/^sub$<ret><ret><A-n>created.txt<ret>").await?;
     assert!(root.join("sub/created.txt").is_file(), "{}", screen(&app));
-    assert!(screen(&app).contains("created.txt"));
+    // File creation can finish before the asynchronous tree refresh is rendered.
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while !screen(&app).contains("created.txt") {
+            keys(&mut app, "").await?;
+        }
+        anyhow::Ok(())
+    })
+    .await
+    .map_err(|error| {
+        anyhow::anyhow!("waiting for created.txt: {error}; screen: {}", screen(&app))
+    })??;
     Ok(())
 }
 
@@ -655,15 +767,18 @@ async fn failed_search_discards_input_queued_for_its_result() -> anyhow::Result<
     {
         return Ok(());
     }
-    let (mut app, _dir, _root) = sidebar().await?;
-    let workspace = workspace::find_workspace().0;
+    // Start in browse mode so the search has to read from disk after the rename.
+    let (mut app, _dir, root) = sidebar_fixture(test_config())?;
+    app.editor.open(&root.join("a.txt"), Action::Replace)?;
+    keys(&mut app, "<C-w>e").await?;
+    let workspace = workspace::ResolvedWorkspace::current().into_root();
     let moved = workspace.with_file_name("moved-workspace");
     std::fs::rename(&workspace, &moved)?;
     queued_keys(&mut app, "/b.txt<ret><ret><C-e>").await?;
     let result = keys(&mut app, "").await;
     std::fs::rename(&moved, &workspace)?;
     result?;
-    assert!(app.editor.status_msg.is_some());
+    assert!(app.editor.is_err());
 
     // A later successful scan must not dispatch the failed search's Ctrl-e
     // and transfer subsequent typing to the document.
@@ -751,5 +866,176 @@ async fn sidebar_hints_follow_remapped_and_nested_prefixes() -> anyhow::Result<(
     assert!(!screen(&app).contains("More keys"));
     keys(&mut app, "<esc>").await?;
     assert!(!screen(&app).contains("Focus document window"));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn resize_mode_changes_width_and_can_cancel_or_reset() -> anyhow::Result<()> {
+    if super::helpers::isolation::workspace(
+        "test::sidebar::resize_mode_changes_width_and_can_cancel_or_reset",
+    )?
+    .is_none()
+    {
+        return Ok(());
+    }
+    let (mut app, _dir, _root) = sidebar().await?;
+    let original = app.editor.tree.area();
+    keys(&mut app, "<C-w>r5ll<ret>").await?;
+    assert_eq!(app.editor.tree.area().x, original.x + 10);
+    assert_eq!(app.editor.tree.area().right(), original.right());
+    keys(&mut app, "<C-w>r1h<esc>").await?;
+    assert_eq!(app.editor.tree.area().x, original.x + 10);
+    keys(&mut app, "q<C-w>e").await?;
+    assert_eq!(app.editor.tree.area().x, original.x + 10);
+    keys(&mut app, "<C-w>r9999l<ret>").await?;
+    assert_eq!(app.editor.tree.area().width, 24);
+    keys(&mut app, "<C-w>r9999h<ret>").await?;
+    assert_eq!(app.editor.tree.area().x, 20);
+    keys(&mut app, "<C-w>r=<ret>").await?;
+    assert_eq!(app.editor.tree.area(), original);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn resize_keys_and_counts_match_for_sidebar_and_document() -> anyhow::Result<()> {
+    if super::helpers::isolation::workspace(
+        "test::sidebar::resize_keys_and_counts_match_for_sidebar_and_document",
+    )?
+    .is_none()
+    {
+        return Ok(());
+    }
+    let (mut app, _dir, _root) = sidebar().await?;
+    for focus_document in [false, true] {
+        if focus_document {
+            keys(&mut app, "<C-e>").await?;
+        }
+        let original = app.editor.tree.area();
+        keys(&mut app, "<C-w>r1000000009").await?;
+        assert_eq!(
+            app.interaction.count.map(std::num::NonZeroUsize::get),
+            Some(100_000_000)
+        );
+        keys(&mut app, "z0").await?;
+        assert_eq!(app.interaction.count, None);
+        keys(&mut app, "2j").await?;
+        assert_eq!(app.interaction.count, None);
+        assert_eq!(app.editor.tree.area(), original);
+        keys(&mut app, "<esc>").await?;
+        // Leading zero is ignored; unsupported keys and vertical moves consume
+        // their count, so the following horizontal move uses the default.
+        keys(&mut app, "<C-w>r03l2zl2jl<ret>").await?;
+        assert_eq!(app.editor.tree.area().x, original.x + 13);
+        assert_eq!(app.interaction.count, None);
+        keys(&mut app, "<C-w>r10h99<esc>").await?;
+        assert_eq!(app.editor.tree.area().x, original.x + 13);
+        assert_eq!(app.interaction.count, None);
+        assert!(app.editor.autoinfo.is_none());
+        keys(&mut app, "<C-w>r=<ret>").await?;
+        assert_eq!(app.editor.tree.area(), original);
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn document_resize_uses_sidebar_neighbor_and_preserves_split_boundaries() -> anyhow::Result<()>
+{
+    if super::helpers::isolation::workspace(
+        "test::sidebar::document_resize_uses_sidebar_neighbor_and_preserves_split_boundaries",
+    )?
+    .is_none()
+    {
+        return Ok(());
+    }
+    for strategy in [
+        editor_config::SplitStrategy::EqualSiblings,
+        editor_config::SplitStrategy::Balanced,
+    ] {
+        let mut config = test_config();
+        config.editor.splits.strategy = strategy;
+        let configured = term::config::Config::load(
+            Ok(&"[keys.normal]\nF6 = 'resize_view_right'".to_owned()),
+            Err(Default::default()),
+        )
+        .unwrap();
+        config.keys = configured.keys;
+        let (mut app, _dir, _root) = sidebar_with_config(config).await?;
+        keys(&mut app, "<C-e>").await?;
+        let original = app.editor.tree.area();
+        keys(&mut app, "<C-w>r1h<ret>").await?;
+        assert_eq!(app.editor.tree.area().x, original.x - 1);
+        keys(&mut app, "<C-w>r1l<esc>").await?;
+        assert_eq!(app.editor.tree.area().x, original.x - 1);
+        // Direct directional commands use the same boundary dispatch.
+        keys(&mut app, "1<F6>").await?;
+        assert_eq!(app.editor.tree.area(), original);
+        app.editor.new_file(Action::VerticalSplit);
+        let sidebar_edge = app.editor.tree.area().x;
+        let right_before = current_ref!(app.editor).0.area;
+        keys(&mut app, "<C-w>r1h<ret>").await?;
+        assert_eq!(
+            current_ref!(app.editor).0.area.width,
+            right_before.width + 1
+        );
+        assert_eq!(app.editor.tree.area().x, sidebar_edge);
+        keys(&mut app, "<C-w>r1l<ret>").await?;
+        assert_eq!(current_ref!(app.editor).0.area, right_before);
+        // A regular split boundary stays authoritative, even when constrained.
+        keys(&mut app, "<C-w>r99999l<ret>").await?;
+        assert_eq!(app.editor.tree.area().x, sidebar_edge);
+        keys(&mut app, "<C-w>r99999l<ret>").await?;
+        assert_eq!(app.editor.tree.area().x, sidebar_edge);
+        // Restore room on both sides, then change the internal split and the
+        // sidebar in one interaction. Escape restores both entry snapshots.
+        keys(&mut app, "<C-w>r=<ret>").await?;
+        let root_before = app.editor.tree.area();
+        let left = app
+            .editor
+            .tree
+            .views()
+            .min_by_key(|(view, _)| view.area.x)
+            .unwrap()
+            .0
+            .id;
+        app.editor.focus(left);
+        let panes = |app: &TestApplication| {
+            app.editor
+                .tree
+                .views()
+                .map(|(view, _)| view.area)
+                .collect::<Vec<_>>()
+        };
+        let panes_before = panes(&app);
+        assert_eq!(current_ref!(app.editor).0.area.x, root_before.x);
+        keys(&mut app, "<C-w>r1l").await?;
+        assert_eq!(app.editor.tree.area(), root_before);
+        assert_ne!(panes(&app), panes_before);
+        keys(&mut app, "1h").await?;
+        assert_eq!(app.editor.tree.area().x, root_before.x - 1);
+        keys(&mut app, "<esc>").await?;
+        assert_eq!(app.editor.tree.area(), root_before);
+        assert_eq!(panes(&app), panes_before);
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shared_resize_records_and_replays_macros() -> anyhow::Result<()> {
+    if super::helpers::isolation::workspace(
+        "test::sidebar::shared_resize_records_and_replays_macros",
+    )?
+    .is_none()
+    {
+        return Ok(());
+    }
+    let (mut app, _dir, _root) = sidebar().await?;
+    keys(&mut app, "<C-e>").await?;
+    let original = app.editor.tree.area().x;
+    keys(&mut app, "\"aQ<C-e><C-w>r1l<ret><C-e><C-w>r1l<ret>Q").await?;
+    assert_eq!(app.editor.tree.area().x, original + 2);
+    keys(&mut app, "\"aq").await?;
+    assert_eq!(app.editor.tree.area().x, original + 4);
+    assert_eq!(app.interaction.count, None);
+    assert!(app.editor.autoinfo.is_none());
     Ok(())
 }

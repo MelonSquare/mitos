@@ -11,8 +11,19 @@ pub(crate) struct Attachment {
 impl Document {
     /// Maintains the order and feature routing configured in the language-server array.
     pub fn language_servers(&self) -> impl Iterator<Item = &lsp_client::Client> {
+        self.language_servers_matching_config(None)
+    }
+
+    /// Opened servers in configured order, optionally filtered by the language's feature list.
+    pub(crate) fn language_servers_matching_config(
+        &self,
+        feature: Option<LanguageServerFeature>,
+    ) -> impl Iterator<Item = &Client> {
         self.language_config().into_iter().flat_map(move |config| {
             config.language_servers.iter().filter_map(move |features| {
+                if feature.is_some_and(|feature| !features.has_feature(feature)) {
+                    return None;
+                }
                 let attachment = self.language_servers.get(&features.name)?;
                 attachment.opened.then_some(&*attachment.client)
             })
@@ -21,27 +32,42 @@ impl Document {
 
     pub fn remove_language_server_by_name(&mut self, name: &str) -> Option<Arc<Client>> {
         let attachment = self.language_servers.remove(name)?;
-        self.cancel_view_requests(|state| &mut state.hover);
-        self.cancel_view_requests(|state| &mut state.navigation);
+        self.cancel_view_position_requests();
         self.document_links.cancel_navigation();
         self.reset_all_inlay_hints();
         Some(attachment.client)
     }
 
+    /// Each eligible client appears once, in first matching configured order.
     pub fn language_servers_with_feature(
         &self,
         feature: LanguageServerFeature,
     ) -> impl Iterator<Item = &lsp_client::Client> {
-        self.language_config().into_iter().flat_map(move |config| {
-            config.language_servers.iter().filter_map(move |features| {
-                let attachment = self.language_servers.get(&features.name)?;
-                let client = &*attachment.client;
-                (attachment.opened
-                    && crate::language_servers::supports_feature(client.capabilities(), feature)
-                    && features.has_feature(feature))
-                .then_some(client)
+        let method = crate::language_servers::document_selector_method(feature);
+        let uri = std::cell::OnceCell::new();
+        self.language_servers_with_configured_feature(feature)
+            .filter(move |client| {
+                method.is_none_or(|method| {
+                    client.matches_document_selector(
+                        method,
+                        self.language_id().unwrap_or_default(),
+                        uri.get_or_init(|| self.url()).as_ref(),
+                    )
+                })
             })
-        })
+    }
+
+    /// Workspace requests use the configured feature and server capability.
+    pub(crate) fn language_servers_with_configured_feature(
+        &self,
+        feature: LanguageServerFeature,
+    ) -> impl Iterator<Item = &lsp_client::Client> {
+        let mut seen = std::collections::HashSet::new();
+        self.language_servers_matching_config(Some(feature))
+            .filter(move |client| {
+                crate::language_servers::supports_feature(client.capabilities(), feature)
+                    && seen.insert(client.id())
+            })
     }
 
     /// Wire synchronization visits each opened binding once, independently of
@@ -114,6 +140,7 @@ impl Document {
     }
 
     pub(crate) fn close_language_server_documents(&mut self) {
+        self.semantic_tokens.invalidate();
         let Some(uri) = self.url() else {
             return;
         };

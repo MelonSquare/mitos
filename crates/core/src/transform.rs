@@ -1,6 +1,12 @@
 //! Text transformations expressed as transactions over explicit selections.
 
+use std::borrow::Cow;
+
 use stdx::rope::RopeExt as _;
+use strcase::{
+    ToKebabCase, ToLowerCamelCase, ToShoutyKebabCase, ToShoutySnakeCase, ToSnakeCase, ToTitleCase,
+    ToTrainCase, ToUpperCamelCase,
+};
 mod move_lines;
 mod paste;
 mod selection_contents;
@@ -11,7 +17,6 @@ pub use selection_contents::{increment_selections, reflow_selections, replace_gr
 pub use sort::{sort_selection_contents, SortMode, SortOptions};
 
 use crate::{indent::IndentStyle, Rope, RopeSlice, Selection, Tendril, Transaction};
-use std::char::{ToLowercase, ToUppercase};
 use stdx::rope::RopeSliceExt;
 
 /// Align single-line selections to shared columns; return `None` for multiline ranges.
@@ -103,52 +108,20 @@ where
     })
 }
 
-enum CaseSwitcher {
-    Upper(ToUppercase),
-    Lower(ToLowercase),
-    Keep(Option<char>),
-}
-
-impl Iterator for CaseSwitcher {
-    type Item = char;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        match self {
-            CaseSwitcher::Upper(upper) => upper.next(),
-            CaseSwitcher::Lower(lower) => lower.next(),
-            CaseSwitcher::Keep(ch) => ch.take(),
-        }
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        match self {
-            CaseSwitcher::Upper(upper) => upper.size_hint(),
-            CaseSwitcher::Lower(lower) => lower.size_hint(),
-            CaseSwitcher::Keep(ch) => {
-                let n = if ch.is_some() { 1 } else { 0 };
-                (n, Some(n))
-            }
-        }
-    }
-}
-
-impl ExactSizeIterator for CaseSwitcher {}
-
 /// Swap upper and lower case within each selected range.
 pub fn switch_case(doc: &Rope, selection: &Selection) -> Transaction {
     map_case(doc, selection, |string| {
-        string
-            .chars()
-            .flat_map(|ch| {
-                if ch.is_lowercase() {
-                    CaseSwitcher::Upper(ch.to_uppercase())
-                } else if ch.is_uppercase() {
-                    CaseSwitcher::Lower(ch.to_lowercase())
-                } else {
-                    CaseSwitcher::Keep(Some(ch))
-                }
-            })
-            .collect()
+        let mut output = Tendril::new();
+        for ch in string.chars() {
+            if ch.is_lowercase() {
+                output.extend(ch.to_uppercase());
+            } else if ch.is_uppercase() {
+                output.extend(ch.to_lowercase());
+            } else {
+                output.push(ch);
+            }
+        }
+        output
     })
 }
 
@@ -164,6 +137,52 @@ pub fn switch_to_lowercase(doc: &Rope, selection: &Selection) -> Transaction {
     map_case(doc, selection, |string| {
         string.chunks().map(|chunk| chunk.to_lowercase()).collect()
     })
+}
+
+fn map_word_case(doc: &Rope, selection: &Selection, convert: fn(&str) -> String) -> Transaction {
+    map_case(doc, selection, |string| {
+        convert(&Cow::<str>::from(string)).into()
+    })
+}
+
+/// Change selected case to kebab-case
+pub fn switch_to_kebab_case(doc: &Rope, selection: &Selection) -> Transaction {
+    map_word_case(doc, selection, str::to_kebab_case)
+}
+
+/// Change selected case to lowerCamelCase
+pub fn switch_to_lower_camel_case(doc: &Rope, selection: &Selection) -> Transaction {
+    map_word_case(doc, selection, str::to_lower_camel_case)
+}
+
+/// Change selected case to SHOUTY-KEBAB-CASE
+pub fn switch_to_shouty_kebab_case(doc: &Rope, selection: &Selection) -> Transaction {
+    map_word_case(doc, selection, str::to_shouty_kebab_case)
+}
+
+/// Change selected case to SHOUTY_SNAKE_CASE
+pub fn switch_to_shouty_snake_case(doc: &Rope, selection: &Selection) -> Transaction {
+    map_word_case(doc, selection, str::to_shouty_snake_case)
+}
+
+/// Change selected case to snake_case
+pub fn switch_to_snake_case(doc: &Rope, selection: &Selection) -> Transaction {
+    map_word_case(doc, selection, str::to_snake_case)
+}
+
+/// Change selected case to Title Case
+pub fn switch_to_title_case(doc: &Rope, selection: &Selection) -> Transaction {
+    map_word_case(doc, selection, str::to_title_case)
+}
+
+/// Change selected case to UpperCamelCase
+pub fn switch_to_upper_camel_case(doc: &Rope, selection: &Selection) -> Transaction {
+    map_word_case(doc, selection, str::to_upper_camel_case)
+}
+
+/// Change selected case to Train-Case
+pub fn switch_to_train_case(doc: &Rope, selection: &Selection) -> Transaction {
+    map_word_case(doc, selection, str::to_train_case)
 }
 
 /// How to reorder the contents of the selected ranges.
@@ -230,19 +249,10 @@ pub fn reorder_selection_contents(
 }
 
 fn selected_lines(doc: &Rope, selection: &Selection) -> Vec<usize> {
-    let mut lines = Vec::new();
-
-    // Get all line numbers
-    for range in selection {
-        let (start, end) = range.line_range(doc.slice(..));
-
-        for line in start..=end {
-            lines.push(line)
-        }
-    }
-    lines.sort_unstable(); // sorting by usize so _unstable is preferred
-    lines.dedup();
-    lines
+    selection
+        .line_ranges(doc.slice(..))
+        .flat_map(|(start, end)| start..=end)
+        .collect()
 }
 
 /// Indent nonblank selected lines, adjusting partial space indents.
@@ -314,4 +324,21 @@ pub fn unindent(
     }
 
     Transaction::change(doc, changes.into_iter())
+}
+
+#[cfg(test)]
+mod case_tests {
+    use super::*;
+    use crate::Range;
+
+    #[test]
+    fn switch_case_expands_unicode_and_maps_reversed_selections() {
+        let mut doc = Rope::from_str("ß İ!z");
+        let selection = Selection::new(vec![Range::new(3, 0), Range::new(4, 5)].into(), 0);
+        let transaction = switch_case(&doc, &selection);
+        let mapped = selection.map(transaction.changes());
+        assert!(transaction.apply(&mut doc));
+        assert_eq!(doc.to_string(), "SS i\u{307}!Z");
+        assert_eq!(mapped.ranges(), &[Range::new(5, 0), Range::new(6, 7)]);
+    }
 }

@@ -13,6 +13,9 @@ use theme::Style;
 use tui::{text::Span, widgets::Cell};
 use view::{document::Mode, Editor};
 
+#[cfg(all(test, feature = "git"))]
+mod test_support;
+
 #[cfg(feature = "git")]
 mod actions;
 #[cfg(feature = "git")]
@@ -46,7 +49,7 @@ pub(super) fn git_stash_picker(cx: &mut Context) {
     #[cfg(feature = "git")]
     {
         let path = stdx::env::current_working_dir();
-        let workspace = workspace::find_workspace_in(&path).0;
+        let workspace = workspace::ResolvedWorkspace::resolve(&path).into_root();
         match actions::stash_browser(cx.editor, path, workspace) {
             Ok(picker) => cx.push_layer(picker),
             Err(error) => cx.editor.set_error(|| error.to_string()),
@@ -190,7 +193,7 @@ pub(super) fn toggle_inline_blame(cx: &mut Context) {
 pub(super) fn changed_file_picker(cx: &mut Context) {
     changed_file_picker_for_scope(
         cx,
-        vcs::ChangedFileScope::Directory(workspace::find_workspace().0),
+        vcs::ChangedFileScope::Directory(workspace::ResolvedWorkspace::current().into_root()),
     );
 }
 
@@ -237,21 +240,23 @@ fn refresh_changed_files(
 ) -> futures_util::future::BoxFuture<'static, anyhow::Result<Vec<ChangedFileEntry>>> {
     Box::pin(async move {
         let (tx, mut results) = tokio::sync::mpsc::unbounded_channel();
-        providers.for_each_file_status(scope, trust_full, move |root, change| {
-            if cancel.is_canceled() {
-                return false;
-            }
-            tx.send(change.map(|change| ChangedFileEntry {
-                display_path: display_path(
-                    change.change(),
-                    display_root.as_deref().unwrap_or(root),
-                ),
-                #[cfg(feature = "git")]
-                repository_root: root.to_owned(),
-                status: change,
-            }))
-            .is_ok()
-        });
+        drop(
+            providers.for_each_file_status(scope, trust_full, move |root, change| {
+                if cancel.is_canceled() {
+                    return false;
+                }
+                tx.send(change.map(|change| ChangedFileEntry {
+                    display_path: display_path(
+                        change.change(),
+                        display_root.as_deref().unwrap_or(root),
+                    ),
+                    #[cfg(feature = "git")]
+                    repository_root: root.to_owned(),
+                    status: change,
+                }))
+                .is_ok()
+            }),
+        );
         let mut entries = Vec::new();
         while let Some(entry) = results.recv().await {
             entries.push(entry?);
@@ -304,7 +309,7 @@ fn changed_file_picker_for_scope(cx: &mut Context, scope: vcs::ChangedFileScope)
             FileChange::Renamed { .. } => ("> ", icons.vcs().renamed(), data.style_renamed),
         };
         if data.icons {
-            icon.map(|icon| Span::styled(icon.with_no_left_padding().to_string(), style))
+            Some(Span::styled(icon.with_no_left_padding().to_string(), style))
         } else {
             Some(Span::styled(plain, style))
         }
@@ -340,7 +345,7 @@ fn changed_file_picker_for_scope(cx: &mut Context, scope: vcs::ChangedFileScope)
         return;
     }
 
-    let workspace_root = workspace::find_workspace_in(scope.path()).0;
+    let workspace_root = workspace::ResolvedWorkspace::resolve(scope.path()).into_root();
     let display_root = match &scope {
         vcs::ChangedFileScope::Directory(path) => Some(path.clone()),
         vcs::ChangedFileScope::Repository(_) => None,
@@ -411,10 +416,13 @@ fn changed_file_picker_for_scope(cx: &mut Context, scope: vcs::ChangedFileScope)
                 cancel,
             )
         },
+        view::features::workspace_changes::Policy {
+            contents: true,
+            vcs: true,
+            ..Default::default()
+        },
     )
-    .with_item_key(|entry| entry.status.path().to_path_buf())
-    .refresh_on_content_changes()
-    .refresh_on_vcs_changes();
+    .with_item_key(|entry| entry.status.path().to_path_buf());
     #[cfg(feature = "git")]
     let picker = {
         let action_scope = scope.clone();
@@ -444,7 +452,8 @@ fn changed_file_picker_for_scope(cx: &mut Context, scope: vcs::ChangedFileScope)
         .query(&workspace_root, workspace::trust::TrustQuery::Git)
         .is_trusted();
     let status = cx.editor.status_sender().clone();
-    cx.editor.diff_providers.clone().for_each_file_status(
+    let completion = injector.clone();
+    let load = cx.editor.diff_providers.clone().for_each_file_status(
         scope,
         trust_full,
         move |worktree_root, change| match change {
@@ -460,11 +469,18 @@ fn changed_file_picker_for_scope(cx: &mut Context, scope: vcs::ChangedFileScope)
                 })
                 .is_ok(),
             Err(err) => {
+                injector.fail();
                 status.report_blocking(err);
                 true
             }
         },
     );
+    tokio::spawn(async move {
+        match load.await {
+            Ok(()) => completion.complete(),
+            Err(_) => completion.fail(),
+        }
+    });
     cx.push_layer(Box::new(overlaid(picker)));
 }
 
@@ -619,24 +635,15 @@ pub(super) mod typed {
         cx: &mut compositor::Context,
         command: fn(&mut super::Context),
     ) -> anyhow::Result<()> {
-        cx.jobs.callback(async move {
-            Ok(crate::job::Callback::ui(move |compositor, cx| {
-                let mut command_cx = super::Context {
-                    config: cx.config,
-                    register: None,
-                    count: None,
-                    editor: cx.editor,
-                    interaction: cx.interaction,
-                    callback: Vec::new(),
-                    on_next_key_callback: None,
-                    jobs: cx.jobs,
-                };
+        cx.jobs
+            .sender()
+            .enqueue(crate::job::Callback::ui(move |compositor, cx| {
+                let mut command_cx = super::Context::from_ui(cx);
                 command(&mut command_cx);
                 for callback in command_cx.callback {
                     callback(compositor, cx);
                 }
-            }))
-        });
+            }));
 
         Ok(())
     }
@@ -852,9 +859,10 @@ mod file_refresh_tests {
             Ok(())
         };
         git(&["init", "-q"])?;
-        let path = dir.path().join("new.txt");
+        let root = stdx::path::normalize(dir.path());
+        let path = root.join("new.txt");
         std::fs::write(&path, "new\n")?;
-        let scope = vcs::ChangedFileScope::Directory(dir.path().to_owned());
+        let scope = vcs::ChangedFileScope::Directory(root);
         let mut task = event::TaskController::new();
         let entries = refresh_changed_files(
             vcs::DiffProviderRegistry::default(),

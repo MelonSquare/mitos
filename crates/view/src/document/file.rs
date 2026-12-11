@@ -9,7 +9,7 @@ use super::{
 use crate::{DocumentId, Editor};
 use anyhow::{anyhow, bail, Error};
 use arc_swap::access::DynAccess;
-use editor_config::Config;
+use editor_config::{Config, FilesConfig};
 use editor_core::{encoding, encoding::Encoding, Rope};
 use futures_util::future::BoxFuture;
 use language::syntax;
@@ -30,6 +30,7 @@ use vcs::DiffProviderRegistry;
 #[derive(Debug, Clone)]
 pub struct DocumentSavedEvent {
     pub revision: usize,
+    pub version: i32,
     pub save_time: SystemTime,
     pub doc_id: DocumentId,
     pub path: PathBuf,
@@ -58,12 +59,144 @@ pub(super) struct FileState {
     has_bom: bool,
     binary: bool,
     readonly: bool,
-    readonly_name: Option<String>,
     // The last read or successful save, used to detect external changes.
     last_saved_time: SystemTime,
     last_saved_revision: usize,
     // External change already surfaced while the document remains modified.
     auto_reload_seen_mtime: Option<SystemTime>,
+}
+
+/// Filesystem data prepared before constructing an editor-owned document.
+pub(crate) struct FileContents {
+    pub(crate) path: PathBuf,
+    data: DecodedFile,
+    editor_config: EditorConfig,
+    readonly: bool,
+    stamp: Option<(u64, Option<SystemTime>)>,
+}
+
+struct CancellableRead<'a> {
+    file: std::fs::File,
+    cancel: Option<&'a event::TaskHandle>,
+}
+
+impl io::Read for CancellableRead<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.cancel.is_some_and(event::TaskHandle::is_canceled) {
+            return Err(io::Error::other("File open cancelled"));
+        }
+        self.file.read(buf)
+    }
+}
+
+impl FileContents {
+    pub(crate) fn read(
+        path: &Path,
+        encoding: Option<&'static Encoding>,
+        config: &FilesConfig,
+        initial_line: Option<&str>,
+        cancel: Option<&event::TaskHandle>,
+    ) -> Result<Self, DocumentOpenError> {
+        let metadata = path.metadata().ok();
+        // Opening a FIFO or device can block without any readable file content.
+        if metadata
+            .as_ref()
+            .is_some_and(|metadata| !metadata.is_file())
+        {
+            return Err(DocumentOpenError::IrregularFile);
+        }
+        let editor_config = if config.editor_config {
+            EditorConfig::find(path)
+        } else {
+            EditorConfig::default()
+        };
+        let encoding = encoding.or(editor_config.encoding);
+
+        let (data, stamp) = match std::fs::File::open(path) {
+            Ok(file) => {
+                let metadata = file.metadata()?;
+                if !metadata.is_file() {
+                    return Err(DocumentOpenError::IrregularFile);
+                }
+                let stamp = (metadata.len(), metadata.modified().ok());
+                let data = read_file(&mut CancellableRead { file, cancel }, encoding)?;
+                (data, Some(stamp))
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let line_ending = editor_config
+                    .line_ending
+                    .unwrap_or_else(|| config.default_line_ending.into());
+                let newline = line_ending.as_str();
+                let text = match initial_line {
+                    Some(line) => Rope::from(format!("{line}{newline}{newline}").as_str()),
+                    None => Rope::from(newline),
+                };
+                (
+                    DecodedFile {
+                        text,
+                        encoding: encoding.unwrap_or(encoding::UTF_8),
+                        has_bom: false,
+                        binary: false,
+                    },
+                    None,
+                )
+            }
+            Err(error) => return Err(error.into()),
+        };
+
+        Ok(Self {
+            path: stdx::path::canonicalize(path),
+            readonly: data.binary || readonly(path),
+            stamp,
+            data,
+            editor_config,
+        })
+    }
+
+    pub(crate) fn is_binary(&self) -> bool {
+        self.data.binary
+    }
+
+    pub(crate) fn text(&self) -> Option<&Rope> {
+        (!self.is_binary()).then_some(&self.data.text)
+    }
+
+    pub(crate) fn into_document(
+        self,
+        config: Arc<dyn DynAccess<Config>>,
+        syntax_loader: Arc<syntax::Loader>,
+        detect_language: bool,
+    ) -> Document {
+        let DecodedFile {
+            text,
+            encoding,
+            has_bom,
+            binary,
+        } = self.data;
+        let mut doc = Document::from(text, Some((encoding, has_bom)), config, syntax_loader);
+        doc.file.path = Some(self.path);
+        doc.file.binary = binary;
+        doc.file.readonly = self.readonly;
+        if let Some((_, Some(modified))) = self.stamp {
+            doc.file.last_saved_time = modified;
+        }
+        if detect_language {
+            // The editor requests syntax after assigning a stable document id.
+            doc.language = doc.detect_language_config(&doc.syntax_loader);
+        }
+        doc.editor_config = self.editor_config;
+        doc.detect_indent_and_line_ending();
+        doc
+    }
+
+    pub(crate) fn is_current(&self) -> bool {
+        match self.path.metadata() {
+            Ok(metadata) => {
+                self.stamp == Some((metadata.len(), metadata.modified().ok())) && metadata.is_file()
+            }
+            Err(error) => self.stamp.is_none() && error.kind() == io::ErrorKind::NotFound,
+        }
+    }
 }
 
 impl FileState {
@@ -77,7 +210,6 @@ impl FileState {
             has_bom,
             binary: false,
             readonly: false,
-            readonly_name: None,
             last_saved_time: SystemTime::now(),
             last_saved_revision: 0,
             auto_reload_seen_mtime: None,
@@ -101,17 +233,6 @@ impl Editor {
 }
 
 impl Document {
-    /// Name an immutable, pathless document supplied by an external service.
-    pub(crate) fn with_readonly_name(mut self, name: String) -> Self {
-        self.file.readonly_name = Some(name);
-        self.detect_readonly();
-        self
-    }
-
-    pub(crate) fn is_virtual(&self) -> bool {
-        self.file.readonly_name.is_some()
-    }
-
     /// Load an unregistered preview and prepare its cancellable syntax request.
     pub fn open_for_preview(
         path: &Path,
@@ -124,9 +245,9 @@ impl Document {
         Ok(doc)
     }
 
-    /// Whether the file is read-only, including binary content.
+    /// Whether editing is forbidden by the origin, binary content, or filesystem permissions.
     pub fn is_readonly(&self) -> bool {
-        self.file.readonly || self.is_content_readonly()
+        self.file.readonly || self.is_source_readonly()
     }
 
     /// External modification already surfaced by automatic reload.
@@ -143,59 +264,25 @@ impl Document {
     /// The editor requests syntax initialization after assigning the document an id.
     pub fn open(
         path: &Path,
-        mut encoding: Option<&'static Encoding>,
+        encoding: Option<&'static Encoding>,
         detect_language: bool,
         config: Arc<dyn DynAccess<Config>>,
         syntax_loader: Arc<syntax::Loader>,
     ) -> Result<Self, DocumentOpenError> {
-        // If the path is not a regular file (e.g.: /dev/random) it should not be opened.
-        if path.metadata().is_ok_and(|metadata| !metadata.is_file()) {
-            return Err(DocumentOpenError::IrregularFile);
-        }
+        Self::open_with_initial_line(path, encoding, detect_language, config, syntax_loader, None)
+    }
 
-        let editor_config = if config.load().files.editor_config {
-            EditorConfig::find(path)
-        } else {
-            EditorConfig::default()
-        };
-        encoding = encoding.or(editor_config.encoding);
-
-        // Open the file if it exists, otherwise assume it is a new file (and thus empty).
-        let DecodedFile {
-            text,
-            encoding,
-            has_bom,
-            binary,
-        } = if path.exists() {
-            let mut file = std::fs::File::open(path)?;
-            read_file(&mut file, encoding)?
-        } else {
-            let line_ending = editor_config
-                .line_ending
-                .unwrap_or_else(|| config.load().files.default_line_ending.into());
-            let encoding = encoding.unwrap_or(encoding::UTF_8);
-            DecodedFile {
-                text: Rope::from(line_ending.as_str()),
-                encoding,
-                has_bom: false,
-                binary: false,
-            }
-        };
-
-        let mut doc = Self::from(text, Some((encoding, has_bom)), config, syntax_loader);
-
-        doc.file.binary = binary;
-        // set the path and try detecting the language
-        doc.set_path(Some(path));
-        if detect_language {
-            // The editor requests syntax after assigning a stable document id.
-            doc.language = doc.detect_language_config(&doc.syntax_loader);
-        }
-
-        doc.editor_config = editor_config;
-        doc.detect_indent_and_line_ending();
-
-        Ok(doc)
+    pub(crate) fn open_with_initial_line(
+        path: &Path,
+        encoding: Option<&'static Encoding>,
+        detect_language: bool,
+        config: Arc<dyn DynAccess<Config>>,
+        syntax_loader: Arc<syntax::Loader>,
+        initial_line: Option<&str>,
+    ) -> Result<Self, DocumentOpenError> {
+        let contents =
+            FileContents::read(path, encoding, &config.load().files, initial_line, None)?;
+        Ok(contents.into_document(config, syntax_loader, detect_language))
     }
 
     /// Load a text file as an unregistered document without a filesystem identity.
@@ -423,6 +510,7 @@ impl Document {
 
             let event = DocumentSavedEvent {
                 revision: snapshot.revision(),
+                version: snapshot.version(),
                 save_time,
                 doc_id,
                 path,
@@ -478,9 +566,8 @@ impl Document {
     // Detect if the file is readonly and change the readonly field if necessary (unix only)
     pub fn detect_readonly(&mut self) {
         // Allows setting the flag for files the user cannot modify, like root files
-        self.file.readonly = self.is_virtual()
-            || self.file.binary
-            || self.file.path.as_ref().is_some_and(|p| readonly(p));
+        self.file.readonly =
+            self.file.binary || self.file.path.as_ref().is_some_and(|p| readonly(p));
     }
 
     /// Reload the document from its path.
@@ -617,7 +704,12 @@ impl Document {
     #[inline]
     /// File path on disk.
     pub fn path(&self) -> Option<&Path> {
-        self.file.path.as_deref()
+        match self.source {
+            super::DocumentSource::FileOrScratch | super::DocumentSource::Virtual { .. } => {
+                self.file.path.as_deref()
+            }
+            _ => None,
+        }
     }
 
     /// File path as a URL.
@@ -648,18 +740,18 @@ impl Document {
         if let Some(review) = self.review() {
             return review.workspace();
         }
-        if let Some(source) = &self.historical {
+        if let Some(source) = self.historical() {
             return &source.workspace;
         }
-        self.file
-            .workspace_root
-            .get_or_init(|| match self.file.path.as_deref() {
-                Some(p) => p
-                    .parent()
-                    .map(|dir| workspace::find_workspace_in(dir).0)
-                    .unwrap_or_else(|| workspace::find_workspace().0),
-                None => workspace::find_workspace().0,
-            })
+        self.file.workspace_root.get_or_init(|| {
+            self.file
+                .path
+                .as_deref()
+                .and_then(Path::parent)
+                .map(workspace::ResolvedWorkspace::resolve)
+                .unwrap_or_else(workspace::ResolvedWorkspace::current)
+                .into_root()
+        })
     }
 
     /// A stable path for user-facing output, relative to this document's workspace when possible.
@@ -675,21 +767,13 @@ impl Document {
     }
 
     pub fn display_name(&self) -> Cow<'_, str> {
-        if let Some(name) = &self.file.readonly_name {
-            return name.as_str().into();
+        if let Some(name) = self.virtual_name() {
+            return name.into();
         }
-        if let Some(review) = self.review() {
-            let path = review
-                .path()
-                .strip_prefix(review.workspace())
-                .unwrap_or(review.path());
-            return self.display_metadata().format_name(path).into();
-        }
-        if let Some(source) = &self.historical {
-            let path = source
-                .path
-                .strip_prefix(&source.workspace)
-                .unwrap_or(&source.path);
+        if self.is_content_readonly()
+            && let Some(path) = self.source_path()
+        {
+            let path = path.strip_prefix(self.workspace_root()).unwrap_or(path);
             return self.display_metadata().format_name(path).into();
         }
         self.display_path()

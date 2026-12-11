@@ -1,8 +1,12 @@
 //! Theme parsing, palette resolution, and style lookup without editor or protocol state.
 
 pub mod icons;
+pub mod scopes;
 
-use std::{collections::HashMap, sync::LazyLock};
+use std::{
+    collections::HashMap,
+    sync::{Arc, LazyLock, RwLock},
+};
 
 use anyhow::Result;
 use editor_core::{hashmap, highlight::Highlight};
@@ -28,6 +32,7 @@ pub static BASE16_DEFAULT_THEME: LazyLock<Theme> = LazyLock::new(|| Theme {
     ..Theme::from(BASE16_DEFAULT_THEME_DATA.clone())
 });
 
+#[cfg_attr(feature = "json-schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(untagged, deny_unknown_fields, rename_all = "kebab-case")]
 pub enum Config {
@@ -148,6 +153,7 @@ pub struct Theme {
     /// is called many times per frame, so we optimize lookups.
     scope_index: HashMap<String, Highlight>,
     rainbow_length: usize,
+    syntax_cache: Arc<RwLock<HashMap<String, Option<Style>>>>,
 }
 
 impl From<Value> for Theme {
@@ -174,72 +180,49 @@ impl<'de> Deserialize<'de> for Theme {
     }
 }
 
-#[allow(clippy::type_complexity)]
-fn build_theme_values(
-    mut values: Map<String, Value>,
-) -> (
-    HashMap<String, Style>,
-    Vec<String>,
-    Vec<Style>,
-    usize,
-    Vec<String>,
-) {
-    let mut styles = HashMap::new();
-    let mut scopes = Vec::new();
-    let mut highlights = Vec::new();
-    let mut rainbow_length = 0;
+fn default_symbol_highlight(styles: &HashMap<String, Style>) -> Style {
+    let background = styles.get("ui.background").and_then(|style| style.bg);
+    let selection = styles
+        .get("ui.selection.primary")
+        .and_then(|style| style.bg)
+        .or_else(|| styles.get("ui.selection").and_then(|style| style.bg));
 
-    let mut warnings = Vec::new();
-
-    // TODO: alert user of parsing failures in editor
-    let palette = values
-        .remove("palette")
-        .map(|value| {
-            ThemePalette::try_from(value).unwrap_or_else(|err| {
-                warnings.push(err);
-                ThemePalette::default()
-            })
-        })
-        .unwrap_or_default();
-    // remove inherits from value to prevent errors
-    let _ = values.remove("inherits");
-    styles.reserve(values.len());
-    scopes.reserve(values.len());
-    highlights.reserve(values.len());
-
-    for (i, style) in values
-        .remove("rainbow")
-        .and_then(|value| match palette.parse_style_array(value) {
-            Ok(styles) => Some(styles),
-            Err(err) => {
-                warnings.push(err);
-                None
-            }
-        })
-        .unwrap_or_else(default_rainbow)
-        .into_iter()
-        .enumerate()
-    {
-        let name = format!("rainbow.{i}");
-        styles.insert(name.clone(), style);
-        scopes.push(name);
-        highlights.push(style);
-        rainbow_length += 1;
-    }
-
-    for (name, style_value) in values {
-        let mut style = Style::default();
-        if let Err(err) = palette.parse_style(&mut style, style_value) {
-            warnings.push(format!("Failed to parse style for key {name:?}. {err}"));
+    if let (Some(Color::Rgb(r, g, b)), Some(Color::Rgb(sr, sg, sb))) = (background, selection) {
+        // A weaker version of the theme's selection preserves its palette and
+        // source foregrounds while keeping both kinds of selection distinct.
+        let mix = |base: u8, selected: u8| ((u16::from(base) + u16::from(selected)) / 2) as u8;
+        let tint = Color::Rgb(mix(r, sr), mix(g, sg), mix(b, sb));
+        if Some(tint) != background
+            && ["ui.selection", "ui.selection.primary"]
+                .iter()
+                .all(|scope| styles.get(*scope).and_then(|style| style.bg) != Some(tint))
+        {
+            return Style::default().bg(tint);
         }
-
-        // these are used both as UI and as highlights
-        styles.insert(name.clone(), style);
-        scopes.push(name);
-        highlights.push(style);
     }
 
-    (styles, scopes, highlights, rainbow_length, warnings)
+    // Terminal palette colors and transparent backgrounds cannot be blended
+    // reliably. Weight is portable and does not obscure selections.
+    Style::default().add_modifier(Modifier::BOLD)
+}
+
+/// Resolve syntax selectors from broad to specific, merging individual style
+/// properties. A wildcard supplies cross-kind traits; kind-specific rules win.
+fn resolve_syntax(styles: &HashMap<String, Style>, scope: &str) -> Option<Style> {
+    let classification = scopes::Classification::parse(scope)?;
+    let mut matches: Vec<_> = styles
+        .iter()
+        .filter_map(|(selector, style)| {
+            scopes::specificity_for(selector, &classification)
+                .map(|specificity| (specificity, selector.as_str(), *style))
+        })
+        .collect();
+    matches.sort_unstable_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)));
+    let mut result: Option<Style> = None;
+    for (_, _, style) in matches {
+        result = Some(result.unwrap_or_default().patch(style));
+    }
+    result
 }
 
 fn default_rainbow() -> Vec<Style> {
@@ -311,10 +294,25 @@ impl Theme {
         }
     }
 
-    /// Get the style of a scope, falling back to dot separated broader
-    /// scopes. For example if `ui.text.focus` is not defined in the theme,
-    /// `ui.text` is tried and then `ui` is tried.
+    /// Resolve syntax selectors by composing their properties. Interface and
+    /// custom scopes use longest-prefix fallback: `ui.text.focus` tries
+    /// `ui.text` and then `ui` when no exact style is available.
     pub fn try_get(&self, scope: &str) -> Option<Style> {
+        if let Some(id) = self.find_highlight_exact(scope) {
+            return Some(self.highlight(id));
+        }
+        if scopes::Classification::parse(scope).is_some() {
+            let cached = self.syntax_cache.read().unwrap().get(scope).copied();
+            if let Some(style) = cached {
+                return style;
+            }
+            let style = resolve_syntax(&self.styles, scope);
+            self.syntax_cache
+                .write()
+                .unwrap()
+                .insert(scope.to_owned(), style);
+            return style;
+        }
         scope_prefixes(scope).find_map(|s| self.styles.get(s).copied())
     }
 
@@ -338,6 +336,23 @@ impl Theme {
         scope_prefixes(scope).find_map(|scope| self.find_highlight_exact(scope))
     }
 
+    /// Explicit selectors contributing to a syntax classification, in application order.
+    pub fn matching_selectors<'a>(&'a self, scope: &str) -> Vec<&'a str> {
+        let Some(classification) = scopes::Classification::parse(scope) else {
+            return Vec::new();
+        };
+        let mut selectors: Vec<_> = self
+            .styles
+            .keys()
+            .filter_map(|selector| {
+                scopes::specificity_for(selector, &classification)
+                    .map(|rank| (rank, selector.as_str()))
+            })
+            .collect();
+        selectors.sort_unstable();
+        selectors.into_iter().map(|(_, name)| name).collect()
+    }
+
     pub fn is_16_color(&self) -> bool {
         self.styles.iter().all(|(_, style)| {
             [style.fg, style.bg]
@@ -359,9 +374,100 @@ impl Theme {
         }
     }
 
-    fn from_keys(toml_keys: Map<String, Value>) -> (Self, Vec<String>) {
-        let (styles, scopes, highlights, rainbow_length, load_errors) =
-            build_theme_values(toml_keys);
+    fn from_keys(mut values: Map<String, Value>) -> (Self, Vec<String>) {
+        let mut styles = HashMap::new();
+        let mut scopes = Vec::new();
+        let mut highlights = Vec::new();
+        let mut rainbow_length = 0;
+
+        let mut warnings = Vec::new();
+
+        // TODO: alert user of parsing failures in editor
+        let palette = values
+            .remove("palette")
+            .map(|value| {
+                ThemePalette::try_from(value).unwrap_or_else(|err| {
+                    warnings.push(err);
+                    ThemePalette::default()
+                })
+            })
+            .unwrap_or_default();
+        // remove inherits from value to prevent errors
+        let _ = values.remove("inherits");
+        styles.reserve(values.len());
+        scopes.reserve(values.len());
+        highlights.reserve(values.len());
+
+        for (i, style) in values
+            .remove("rainbow")
+            .and_then(|value| match palette.parse_style_array(value) {
+                Ok(styles) => Some(styles),
+                Err(err) => {
+                    warnings.push(err);
+                    None
+                }
+            })
+            .unwrap_or_else(default_rainbow)
+            .into_iter()
+            .enumerate()
+        {
+            let name = format!("rainbow.{i}");
+            styles.insert(name.clone(), style);
+            scopes.push(name);
+            highlights.push(style);
+            rainbow_length += 1;
+        }
+
+        for (name, style_value) in values {
+            let mut style = Style::default();
+            if let Err(err) = palette.parse_style(&mut style, style_value) {
+                warnings.push(format!("Failed to parse style for key {name:?}. {err}"));
+            }
+
+            // these are used both as UI and as highlights
+            styles.insert(name.clone(), style);
+            scopes.push(name);
+            highlights.push(style);
+        }
+
+        // Reference highlights must remain distinct from selections, including in
+        // custom themes that do not define a dedicated style.
+        if !styles.contains_key("ui.highlight.symbol") {
+            let style = default_symbol_highlight(&styles);
+            styles.insert("ui.highlight.symbol".into(), style);
+            scopes.push("ui.highlight.symbol".into());
+            highlights.push(style);
+        }
+
+        for scope in ["diff.plus.word", "diff.minus.word"] {
+            if !styles.contains_key(scope) {
+                let style = Style::default().add_modifier(Modifier::BOLD);
+                styles.insert(scope.into(), style);
+                scopes.push(scope.into());
+                highlights.push(style);
+            }
+        }
+
+        // Compile composed syntax styles once, keeping the render loop an indexed
+        // lookup. The inventory is generated from bundled queries; custom theme keys
+        // are retained and custom scopes still support ordinary prefix fallback.
+        let candidates: std::collections::BTreeSet<_> = scopes
+            .iter()
+            .cloned()
+            .chain(crate::scopes::CAPTURES.iter().map(|s| s.to_string()))
+            .chain(crate::scopes::KINDS.iter().map(|(s, _)| s.to_string()))
+            .collect();
+        for name in candidates {
+            if crate::scopes::Classification::parse(&name).is_some() {
+                let style = resolve_syntax(&styles, &name).unwrap_or_default();
+                if let Some(index) = scopes.iter().position(|s| s == &name) {
+                    highlights[index] = style;
+                } else {
+                    scopes.push(name);
+                    highlights.push(style);
+                }
+            }
+        }
 
         let scope_index = scopes
             .iter()
@@ -377,7 +483,7 @@ impl Theme {
             rainbow_length,
             ..Default::default()
         };
-        (theme, load_errors)
+        (theme, warnings)
     }
 }
 
@@ -471,6 +577,9 @@ impl ThemePalette {
     }
 
     pub fn parse_underline_style(value: &Value) -> Result<UnderlineStyle, String> {
+        if value.as_str() == Some("none") {
+            return Ok(UnderlineStyle::Reset);
+        }
         value
             .as_str()
             .and_then(|s| s.parse().ok())
@@ -504,6 +613,18 @@ impl ThemePalette {
                                 *style = style.underline_style(UnderlineStyle::Line);
                             } else {
                                 *style = style.add_modifier(Self::parse_modifier(modifier)?);
+                            }
+                        }
+                    }
+                    "remove-modifiers" => {
+                        let modifiers = value
+                            .as_array()
+                            .ok_or("Removed modifiers should be an array")?;
+                        for modifier in modifiers {
+                            if modifier.as_str() == Some("underlined") {
+                                *style = style.underline_style(UnderlineStyle::Reset);
+                            } else {
+                                *style = style.remove_modifier(Self::parse_modifier(modifier)?);
                             }
                         }
                     }
@@ -556,6 +677,93 @@ mod tests {
     use super::*;
 
     #[test]
+    fn diff_word_styles_default_to_bold_and_preserve_empty_overrides() {
+        let theme = Theme::from(Value::Table(toml::toml! {
+            "diff.plus" = "green"
+            "diff.minus" = "red"
+            "diff.minus.word" = {}
+        }));
+        let added = theme.find_highlight_exact("diff.plus.word").unwrap();
+        let removed = theme.find_highlight_exact("diff.minus.word").unwrap();
+        assert_eq!(
+            theme.highlight(added),
+            Style::default().add_modifier(Modifier::BOLD)
+        );
+        assert_eq!(theme.highlight(removed), Style::default());
+    }
+
+    #[test]
+    fn symbol_highlights_default_to_a_weaker_selection_background() {
+        let theme = Theme::from(Value::Table(toml::toml! {
+            "ui.highlight" = { bg = "blue" }
+            "ui.background" = { bg = "#102030" }
+            "ui.selection" = { bg = "#203040" }
+            "ui.selection.primary" = { bg = "#506070" }
+        }));
+        let highlight = theme.find_highlight_exact("ui.highlight.symbol").unwrap();
+        assert_eq!(
+            theme.highlight(highlight),
+            Style::default().bg(Color::Rgb(48, 64, 80))
+        );
+        assert_eq!(theme.get("ui.highlight").bg, Some(Color::Blue));
+    }
+
+    #[test]
+    fn symbol_highlights_use_weight_when_a_distinct_tint_is_unavailable() {
+        for source in [
+            "",
+            "\"ui.selection\" = { bg = \"blue\" }",
+            "\"ui.background\" = { bg = \"black\" }\n\"ui.selection\" = { bg = \"blue\" }",
+            "\"ui.background\" = { bg = \"#101010\" }\n\"ui.selection\" = { bg = \"#101010\" }",
+            "\"ui.background\" = { bg = \"#101010\" }\n\"ui.selection\" = { bg = \"#111111\" }",
+            "\"ui.background\" = { bg = \"#101010\" }\n\"ui.selection\" = { bg = \"#202020\" }\n\"ui.selection.primary\" = { bg = \"#303030\" }",
+        ] {
+            let theme = Theme::from(toml::from_str::<Value>(source).unwrap());
+            assert_eq!(
+                theme.get("ui.highlight.symbol"),
+                Style::default().add_modifier(Modifier::BOLD),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn bundled_symbol_highlights_preserve_syntax_and_differ_from_selections() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime");
+        let loader = Loader::new(Resources::new(vec![root]));
+        for name in loader.resources().names() {
+            let theme = loader.load(&name).unwrap();
+            let style = theme.get("ui.highlight.symbol");
+            assert_eq!(style.fg, None, "{name}: preserve syntax foregrounds");
+            assert!(!style.add_modifier.contains(Modifier::UNDERLINED), "{name}");
+            if let Some(bg) = style.bg {
+                for scope in ["ui.background", "ui.selection", "ui.selection.primary"] {
+                    assert_ne!(Some(bg), theme.get(scope).bg, "{name}: {scope}");
+                }
+            } else {
+                assert!(style.add_modifier.contains(Modifier::BOLD), "{name}");
+            }
+        }
+    }
+
+    #[test]
+    fn symbol_highlight_style_can_be_overridden_or_disabled() {
+        for (style, expected) in [
+            (
+                toml::toml! { bg = "green" },
+                Style::default().bg(Color::Green),
+            ),
+            (toml::Table::new(), Style::default()),
+        ] {
+            let mut values = toml::Table::new();
+            values.insert("ui.highlight.symbol".into(), Value::Table(style));
+            let theme = Theme::from(Value::Table(values));
+            let highlight = theme.find_highlight_exact("ui.highlight.symbol").unwrap();
+            assert_eq!(theme.highlight(highlight), expected);
+        }
+    }
+
+    #[test]
     fn background_tint_requires_rgb_colors() {
         let theme = Theme::from(toml::Value::Table(toml::toml! {
             "ui.background" = { bg = "#101010" }
@@ -579,6 +787,160 @@ mod tests {
                 None
             );
         }
+    }
+
+    #[test]
+    fn bundled_themes_define_link_decoration_without_a_foreground() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../runtime");
+        let loader = Loader::new(Resources::new(vec![root.clone()]));
+        let mut names = vec!["default".to_owned(), "base16_default".to_owned()];
+        for entry in std::fs::read_dir(root.join("themes")).unwrap() {
+            let path = entry.unwrap().path();
+            if path
+                .extension()
+                .is_some_and(|extension| extension == "toml")
+            {
+                names.push(path.file_stem().unwrap().to_str().unwrap().to_owned());
+            }
+        }
+        for name in names {
+            let theme = loader.load(&name).unwrap();
+            let highlight = theme
+                .find_highlight_exact("ui.link")
+                .unwrap_or_else(|| panic!("{name} must define or inherit ui.link"));
+            assert_eq!(
+                theme.highlight(highlight),
+                Style::default().underline_style(UnderlineStyle::Line),
+                "{name} must preserve syntax colors for links"
+            );
+        }
+    }
+
+    #[test]
+    fn themes_without_link_decoration_do_not_inherit_markup_styles() {
+        let theme = Theme::from(Value::Table(toml::toml! {
+            "markup.link" = "blue"
+            "markup.link.url" = "red"
+        }));
+        assert!(theme.find_highlight_exact("ui.link").is_none());
+    }
+
+    #[test]
+    fn document_link_style_can_be_overridden_or_disabled() {
+        for (style, expected) in [
+            (toml::toml! { fg = "red" }, Style::default().fg(Color::Red)),
+            (toml::Table::new(), Style::default()),
+        ] {
+            let mut values = toml::Table::new();
+            values.insert("ui.link".into(), Value::Table(style));
+            let theme = Theme::from(Value::Table(values));
+            let highlight = theme.find_highlight_exact("ui.link").unwrap();
+            assert_eq!(theme.highlight(highlight), expected);
+        }
+    }
+
+    #[test]
+    fn syntax_traits_compose_with_kind_colors_in_any_qualifier_order() {
+        let theme = Theme::from(Value::Table(toml::toml! {
+            "function" = "red"
+            "function.method" = "blue"
+            "*.definition" = { modifiers = ["bold"] }
+            "*.deprecated" = { modifiers = ["crossed_out"] }
+            "function.method.public" = { modifiers = ["italic"] }
+            "function.method.definition" = { underline = { style = "line" } }
+        }));
+        let expected = theme.get("function.method.public.definition.deprecated");
+        assert_eq!(expected.fg, Some(Color::Blue));
+        assert!(expected
+            .add_modifier
+            .contains(Modifier::BOLD | Modifier::ITALIC | Modifier::CROSSED_OUT));
+        assert_eq!(
+            expected,
+            theme.get("function.method.deprecated.definition.public")
+        );
+        let call = theme.get("function.method.public.call");
+        assert_eq!(call.fg, Some(Color::Blue));
+        assert!(!call.add_modifier.contains(Modifier::BOLD));
+        assert_eq!(
+            theme.matching_selectors("function.method.definition"),
+            [
+                "*.definition",
+                "function",
+                "function.method",
+                "function.method.definition"
+            ]
+        );
+    }
+
+    #[test]
+    fn specific_rules_can_remove_inherited_modifiers_and_underlining() {
+        let theme = Theme::from(Value::Table(toml::toml! {
+            "*.definition" = { modifiers = ["bold", "italic"] }
+            "function" = { fg = "green", underline = { style = "curl" } }
+            "function.method.definition" = { remove-modifiers = ["bold"], underline = { style = "none" } }
+        }));
+        let method = theme.get("function.method.definition");
+        assert_eq!(method.fg, Some(Color::Green));
+        assert!(method.add_modifier.contains(Modifier::ITALIC));
+        assert!(!method
+            .add_modifier
+            .intersects(Modifier::BOLD | Modifier::UNDERLINED));
+    }
+
+    #[test]
+    fn readonly_semantic_bindings_use_explicit_theme_rules() {
+        let theme = Theme::from(Value::Table(toml::toml! {
+            "variable" = "white"
+            "variable.other.member" = "blue"
+            "constant" = "yellow"
+        }));
+        assert_eq!(theme.get("variable.readonly").fg, Some(Color::White));
+        assert_eq!(
+            theme.get("variable.other.member.readonly").fg,
+            Some(Color::Blue)
+        );
+        let customized = Theme::from(Value::Table(toml::toml! {
+            "constant" = "yellow"
+            "variable.readonly" = "red"
+            "variable.other.member.readonly" = "green"
+        }));
+        assert_eq!(customized.get("variable.readonly").fg, Some(Color::Red));
+        assert_eq!(
+            customized.get("variable.other.member.readonly").fg,
+            Some(Color::Green)
+        );
+    }
+
+    #[test]
+    fn bundled_capture_ids_preserve_classification_without_theme_specific_rules() {
+        let theme = Theme::from(Value::Table(toml::toml! { "function" = "green" }));
+        for scope in ["function.method.call", "function.method.definition"] {
+            let id = theme.find_highlight_exact(scope).unwrap();
+            assert_eq!(theme.scope(id), scope);
+            assert_eq!(theme.highlight(id).fg, Some(Color::Green));
+        }
+        assert_eq!(theme.try_get_exact("function.method.call"), None);
+        assert!(theme.find_highlight_exact("ui.selection").is_none());
+    }
+
+    #[test]
+    fn syntax_composition_and_interface_prefix_lookup_remain_separate() {
+        let theme = Theme::from(Value::Table(toml::toml! {
+            "function" = "green"
+            "function.definition" = { modifiers = ["bold"] }
+            "ui.picker.match" = "red"
+            "ui.picker" = { bg = "black" }
+            "comment" = "gray"
+            "error" = "red"
+            "ui.text" = "white"
+        }));
+        assert_eq!(theme.get("function.definition").fg, Some(Color::Green));
+        assert_eq!(theme.get("ui.picker.match").fg, Some(Color::Red));
+        assert_eq!(theme.get("comment.error").fg, Some(Color::DarkGray));
+        assert_eq!(theme.get("ui.text.focus").fg, Some(Color::White));
+        // Custom extension scopes retain prefix fallback without being rejected.
+        let custom = Theme::from(Value::Table(toml::toml! { "custom" = "blue" }));
+        assert_eq!(custom.get("custom.part").fg, Some(Color::Blue));
     }
 
     #[test]
@@ -748,12 +1110,5 @@ mod tests {
             Theme::default().highlight(Theme::rgb_highlight(r, g, b)),
             Style::new().fg(Color::Rgb(r, g, b))
         );
-    }
-
-    #[test]
-    #[should_panic(expected = "index out of bounds: the len is 0 but the index is 4278190078")]
-    fn out_of_bounds() {
-        let highlight = Highlight::new(Theme::rgb_highlight(0, 0, 0).get() - 1);
-        Theme::default().highlight(highlight);
     }
 }

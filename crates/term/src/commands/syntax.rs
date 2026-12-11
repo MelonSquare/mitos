@@ -180,8 +180,8 @@ pub fn syntax_workspace_symbol_picker(cx: &mut Context) {
 
 fn structural_selection(cx: &mut Context, action: view::editing::syntax::SelectionAction) {
     cx.editor.apply_motion(move |editor: &mut Editor| {
-        let (view, doc) = current!(editor);
-        view::editing::syntax::select(doc, view.id, action);
+        let view = view!(editor).id;
+        editor.select_structure(view, action);
     });
 }
 
@@ -244,16 +244,18 @@ pub(super) fn match_brackets(cx: &mut Context) {
 
 fn goto_ts_object_impl(cx: &mut Context, object: &'static str, direction: Direction) {
     let count = cx.count();
-    cx.editor.apply_motion(move |editor: &mut Editor| {
-        let movement = if editor.mode() == Mode::Select {
-            Movement::Extend
-        } else {
-            Movement::Move
-        };
-        let (view, doc) = current!(editor);
-        if !view::editing::syntax::goto_object(doc, view, object, direction, count, movement) {
-            editor.set_status("Syntax-tree is not available in current buffer");
-        }
+    crate::smooth_scroll::animate(cx.editor, cx.jobs, |editor| {
+        editor.apply_motion(move |editor: &mut Editor| {
+            let movement = if editor.mode() == Mode::Select {
+                Movement::Extend
+            } else {
+                Movement::Move
+            };
+            let (view, doc) = current!(editor);
+            if !view::editing::syntax::goto_object(doc, view, object, direction, count, movement) {
+                editor.set_status("Syntax-tree is not available in current buffer");
+            }
+        })
     });
 }
 
@@ -318,7 +320,7 @@ pub(super) mod typed {
 
     use crate::{
         compositor,
-        job::{self, Callback},
+        job::Callback,
         ui::{self, Popup},
     };
     use ::command_line::Args;
@@ -339,32 +341,26 @@ pub(super) mod typed {
 
         let contents = format!("```json\n{:?}\n````", scopes);
 
-        let callback = async move {
-            let call: job::Callback = Callback::ui(move |compositor, cx| {
+        cx.jobs
+            .sender()
+            .enqueue(Callback::ui(move |compositor, cx| {
                 let editor = &mut *cx.editor;
                 let contents = ui::Markdown::new(contents, editor.syn_loader.clone());
                 let popup = Popup::new("hover", contents)
                     .with_border(ui::PopupBorder::Hover)
                     .auto_close(true);
                 compositor.replace_or_push("hover", popup);
-            });
-            Ok(call)
-        };
-
-        cx.jobs.callback(callback);
+            }));
 
         Ok(())
     }
 
     #[cold]
-    pub(in crate::commands) fn tree_sitter_highlight_name(
+    pub(in crate::commands) fn highlight_inspect(
         cx: &mut compositor::Context,
         _args: Args,
     ) -> anyhow::Result<()> {
         let (view, doc) = current_ref!(cx.editor);
-        let Some(syntax) = doc.syntax() else {
-            return Ok(());
-        };
         let text = doc.text().slice(..);
         let cursor = doc.selection(view.id).primary().cursor(text);
         let byte = text.char_to_byte_idx(cursor) as u32;
@@ -383,40 +379,53 @@ pub(super) mod typed {
         };
 
         let loader = cx.editor.syn_loader.load();
-        let mut highlighter = syntax.highlighter(text, &loader, range);
         let mut highlights = Vec::new();
-
-        while highlighter.next_event_offset() <= byte {
-            let (event, new_highlights) = highlighter.advance();
-            if event == editor_core::highlight::HighlightEvent::Refresh {
-                highlights.clear();
+        if let Some(syntax) = doc.syntax() {
+            let mut highlighter = syntax.highlighter(text, &loader, range);
+            while highlighter.next_event_offset() <= byte {
+                let (event, new_highlights) = highlighter.advance();
+                if event == editor_core::highlight::HighlightEvent::Refresh {
+                    highlights.clear();
+                }
+                highlights.extend(new_highlights);
             }
-            highlights.extend(new_highlights);
         }
 
-        let content = highlights
-            .into_iter()
-            .fold(String::new(), |mut acc, highlight| {
-                if !acc.is_empty() {
-                    acc.push_str(", ");
-                }
-                acc.push_str(cx.editor.theme.scope(highlight));
-                acc
+        let mut content = String::from("### Syntax highlighting\n\n");
+        let syntax_scope = highlights.last().map(|id| cx.editor.theme.scope(*id));
+        let syntax_style = highlights
+            .iter()
+            .fold(cx.editor.theme.get("ui.text"), |style, id| {
+                style.patch(cx.editor.theme.highlight(*id))
             });
+        for highlight in &highlights {
+            let scope = cx.editor.theme.scope(*highlight);
+            let selectors = cx.editor.theme.matching_selectors(scope);
+            content.push_str(&format!(
+                "- Capture: `{scope}`\n- Theme selectors: `{}`\n- Style: `{:?}`\n\n",
+                selectors.join("`, `"),
+                cx.editor.theme.highlight(*highlight)
+            ));
+        }
+        if let Some(token) = doc
+            .semantic_tokens()
+            .iter()
+            .find(|token| token.range.contains(&cursor))
+        {
+            let effective = theme::scopes::refine(syntax_scope, &token.scope);
+            content.push_str(&format!("### Semantic refinement\n\n- Server classification: `{}`\n- Effective classification: `{effective}`\n- Theme selectors: `{}`\n- Style: `{:?}`\n", token.scope, cx.editor.theme.matching_selectors(&effective).join("`, `"), syntax_style.patch(cx.editor.theme.get(&effective))));
+        }
 
-        let callback = async move {
-            let call: job::Callback = Callback::ui(move |compositor, cx| {
+        cx.jobs
+            .sender()
+            .enqueue(Callback::ui(move |compositor, cx| {
                 let editor = &mut *cx.editor;
                 let content = ui::Markdown::new(content, editor.syn_loader.clone());
                 let popup = Popup::new("hover", content)
                     .with_border(ui::PopupBorder::Hover)
                     .auto_close(true);
                 compositor.replace_or_push("hover", popup);
-            });
-            Ok(call)
-        };
-
-        cx.jobs.callback(callback);
+            }));
 
         Ok(())
     }
@@ -451,19 +460,16 @@ pub(super) mod typed {
                     acc
                 });
 
-        let callback = async move {
-            let call: job::Callback = Callback::ui(move |compositor, cx| {
+        cx.jobs
+            .sender()
+            .enqueue(Callback::ui(move |compositor, cx| {
                 let editor = &mut *cx.editor;
                 let content = ui::Markdown::new(languages, editor.syn_loader.clone());
                 let popup = Popup::new("hover", content)
                     .with_border(ui::PopupBorder::Hover)
                     .auto_close(true);
                 compositor.replace_or_push("hover", popup);
-            });
-            Ok(call)
-        };
-
-        cx.jobs.callback(callback);
+            }));
 
         Ok(())
     }
@@ -485,19 +491,16 @@ pub(super) mod typed {
                 language::syntax::pretty_print_tree(&mut contents, selected_node)?;
                 contents.push_str("\n```");
 
-                let callback = async move {
-                    let call: job::Callback = Callback::ui(move |compositor, cx| {
+                cx.jobs
+                    .sender()
+                    .enqueue(Callback::ui(move |compositor, cx| {
                         let editor = &mut *cx.editor;
                         let contents = ui::Markdown::new(contents, editor.syn_loader.clone());
                         let popup = Popup::new("hover", contents)
                             .with_border(ui::PopupBorder::Hover)
                             .auto_close(true);
                         compositor.replace_or_push("hover", popup);
-                    });
-                    Ok(call)
-                };
-
-                cx.jobs.callback(callback);
+                    }));
             }
         }
 

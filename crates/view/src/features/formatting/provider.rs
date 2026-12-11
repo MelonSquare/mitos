@@ -1,17 +1,24 @@
 //! Formatter execution and provider selection for explicit formatting and saves.
-use std::path::Path;
+use std::{path::Path, sync::Arc};
 
 use command_line::Token;
-use editor_core::{indent::IndentStyle, Rope, Transaction};
+use editor_core::{Rope, Transaction};
 use futures_util::{future::BoxFuture, FutureExt};
 use language_config::LanguageServerFeature;
-use lsp_client::lsp;
+use lsp_client::LanguageServerId;
 
+use super::formatting_options;
 use crate::{
     expansion,
     features::process::{self, Error as ProcessError},
     Document, Editor, ViewId,
 };
+
+/// The selected provider travels with its request so publication can validate it.
+pub(crate) struct PreparedFormat {
+    pub server: Option<LanguageServerId>,
+    pub future: BoxFuture<'static, Result<Transaction, FormatterError>>,
+}
 
 impl Document {
     /// The same as [`Self::format`], but only returns formatting changes if auto-formatting
@@ -21,13 +28,14 @@ impl Document {
         editor: &Editor,
     ) -> Option<BoxFuture<'static, Result<Transaction, FormatterError>>> {
         self.auto_format_for_view(editor, self.focused_view(editor))
+            .map(|format| format.future)
     }
 
     pub(crate) fn auto_format_for_view(
         &self,
         editor: &Editor,
         origin: Option<ViewId>,
-    ) -> Option<BoxFuture<'static, Result<Transaction, FormatterError>>> {
+    ) -> Option<PreparedFormat> {
         if self
             .language_config()?
             .auto_format
@@ -45,6 +53,7 @@ impl Document {
         editor: &Editor,
     ) -> Option<BoxFuture<'static, Result<Transaction, FormatterError>>> {
         self.format_snapshot(editor, self.snapshot(), self.focused_view(editor))
+            .map(|format| format.future)
     }
 
     fn focused_view(&self, editor: &Editor) -> Option<ViewId> {
@@ -60,7 +69,7 @@ impl Document {
         editor: &Editor,
         snapshot: buffer::Snapshot,
         origin: Option<ViewId>,
-    ) -> Option<BoxFuture<'static, Result<Transaction, FormatterError>>> {
+    ) -> Option<PreparedFormat> {
         if self.is_content_readonly() {
             return None;
         }
@@ -140,14 +149,15 @@ impl Document {
 
                 Ok(text_diff::compare_ropes(&text, &Rope::from(str)))
             };
-            return Some(
-                async move {
+            return Some(PreparedFormat {
+                server: None,
+                future: async move {
                     tokio::time::timeout(std::time::Duration::from_secs(timeout), formatting_future)
                         .await
                         .map_err(|_| FormatterError::Timeout(timeout))?
                 }
                 .boxed(),
-            );
+            });
         };
 
         // finds first language server that supports formatting and then formats
@@ -155,23 +165,20 @@ impl Document {
             .language_servers_with_feature(LanguageServerFeature::Format)
             .next()?;
         let offset_encoding = language_server.offset_encoding();
+        let server = language_server.name().to_owned();
         let request = language_server.text_document_formatting(
             self.identifier(),
-            lsp::FormattingOptions {
-                tab_size: self.indent_width() as u32,
-                insert_spaces: matches!(self.indent_style, IndentStyle::Spaces(_)),
-                ..Default::default()
-            },
+            formatting_options(self),
             None,
         )?;
 
         let fut = async move {
             let edits = request
                 .await
-                .unwrap_or_else(|e| {
-                    log::warn!("LSP formatting failed: {}", e);
-                    Default::default()
-                })
+                .map_err(|error| FormatterError::LanguageServer {
+                    server,
+                    error: Arc::new(error),
+                })?
                 .unwrap_or_default();
             crate::language_servers::edits::generate_transaction_from_edits(
                 &text,
@@ -180,12 +187,21 @@ impl Document {
             )
             .map_err(FormatterError::InvalidEdits)
         };
-        Some(fut.boxed())
+        Some(PreparedFormat {
+            server: Some(language_server.id()),
+            future: fut.boxed(),
+        })
     }
 }
 
 #[derive(Clone, Debug, thiserror::Error)]
 pub enum FormatterError {
+    #[error("Language server '{server}' failed to format: {error}")]
+    LanguageServer {
+        server: String,
+        #[source]
+        error: Arc<lsp_client::Error>,
+    },
     #[error("Failed to expand formatter arguments: {0}")]
     ExpansionFailed(String),
     #[error("Invalid formatter edits: {0}")]

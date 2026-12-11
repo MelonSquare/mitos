@@ -6,29 +6,37 @@ use super::super::{
     image::{render_placeholder, ImageDocumentView},
     layout::ApplicationLayout,
     statusline,
-    text_decorations::{self, Decoration, DecorationManager, InlineDiagnostics},
+    text::visible_grapheme_widths,
+    text_decorations::{self, Decoration, DecorationManager},
     ProgressSpinners,
 };
 use diagnostics::NumberOrString;
 use editor_config::{DiagnosticFilter, RulerStyle};
 use editor_core::unicode::width::UnicodeWidthStr;
 use loader::VERSION_AND_GIT_HASH;
-use std::{cell::Cell, collections::HashMap, rc::Rc, sync::LazyLock};
-use stdx::rope::RopeExt as _;
+use std::{
+    cell::Cell,
+    collections::HashMap,
+    hash::{DefaultHasher, Hash, Hasher},
+    rc::Rc,
+    sync::LazyLock,
+};
 use text_layout::{visual_offset_from_block, DisplayPosition};
 use theme::{icons::ICONS, Theme};
 use tui::{
     buffer::{Buffer as Surface, BufferExt as _},
-    layout::{Alignment, Constraint, Layout, Size},
+    layout::{Alignment, Constraint, Flex, Layout, Size},
     text::{Line, Span},
     widgets::{Paragraph, Row, StatefulWidget, Table, TableState, Widget},
 };
+use ui_core::hyperlinks::{Hyperlink, HyperlinkBuffer};
+use view::document::PresentedDocument;
 use view::{
-    document::Mode,
     graphics::{Color, Modifier, Rect, RectExt as _, Style},
     Document, Editor, View, ViewId,
 };
 
+mod decorations;
 mod syntax_cache;
 
 #[derive(Clone, Copy)]
@@ -81,12 +89,12 @@ impl PaneRenderer {
 
     pub fn render(
         &mut self,
-        editor: &Editor,
         layout: ApplicationLayout,
         surface: &mut Surface,
         options: PaneOptions,
-        hyperlinks: &mut ui_core::hyperlinks::HyperlinkBuffer,
+        draw: &mut crate::compositor::DrawContext,
     ) -> Option<DisplayPosition> {
+        let editor = draw.editor;
         self.spinners
             .synchronize(editor.progressing_language_servers());
         surface.set_style(options.area, editor.theme.get("ui.background"));
@@ -114,10 +122,10 @@ impl PaneRenderer {
                 options,
                 editor.completion_presentation(doc),
                 view,
-                options.area,
+                content,
                 surface,
                 is_focused,
-                hyperlinks,
+                &mut draw.hyperlinks.borrow_mut(),
             );
             if is_focused {
                 cursor = position;
@@ -129,7 +137,7 @@ impl PaneRenderer {
                 &self.spinners,
                 options.selected_register,
             );
-            statusline::render(&mut context, view.statusline_area(doc), surface);
+            statusline::render(&mut context, view.statusline_area(doc), surface, draw);
         }
 
         if layout.statusline.height > 0 {
@@ -141,11 +149,18 @@ impl PaneRenderer {
                 &self.spinners,
                 options.selected_register,
             );
-            statusline::render(&mut context, layout.statusline, surface);
+            statusline::render(&mut context, layout.statusline, surface, draw);
         }
         cursor
     }
-    fn render_welcome(theme: &Theme, area: Rect, surface: &mut Surface, colorful: bool) {
+    fn render_welcome(
+        theme: &Theme,
+        area: Rect,
+        surface: &mut Surface,
+        colorful: bool,
+        view: ViewId,
+        hyperlinks: &mut HyperlinkBuffer,
+    ) {
         const LOGO: &str = r#"███╗   ███╗██╗████████╗ ██████╗ ███████╗
 ████╗ ████║██║╚══██╔══╝██╔═══██╗██╔════╝
 ██╔████╔██║██║   ██║   ██║   ██║███████╗
@@ -153,6 +168,8 @@ impl PaneRenderer {
 ██║ ╚═╝ ██║██║   ██║   ╚██████╔╝███████║
 ╚═╝     ╚═╝╚═╝   ╚═╝    ╚═════╝ ╚══════╝"#;
         const LOGO_HELP_PADDING: u16 = 6;
+        const FOOTER_HEIGHT: u16 = 2;
+        const PROJECT_URL: &str = env!("CARGO_PKG_REPOSITORY");
 
         static LOGO_WIDTH: LazyLock<u16> = LazyLock::new(|| {
             LOGO.lines()
@@ -182,8 +199,8 @@ impl PaneRenderer {
 
         let text = theme.get("ui.text");
         let dim = theme.get("ui.text.inactive");
-        let accent = theme.get("special");
-        let command_style = theme.get("constant");
+        let accent = theme.get("ui.welcome.heading");
+        let command_style = theme.get("ui.welcome.command");
         let header = [
             Line::styled(
                 format!("mitos {VERSION_AND_GIT_HASH}"),
@@ -203,13 +220,12 @@ impl PaneRenderer {
             ("<space>?", "", "see all commands"),
             (":quit", "<enter>", "quit Mitos"),
         ];
+        let project_label = PROJECT_URL.strip_prefix("https://").unwrap_or(PROJECT_URL);
         let footer = [
-            Line::default(),
-            Line::from(vec![
-                Span::styled("project: ", dim),
-                Span::styled("github.com/mitos-editor/mitos", accent),
-            ]),
+            Span::styled("project: ", dim),
+            Span::styled(project_label, accent),
         ];
+        let footer_widths = footer.each_ref().map(|span| span.width() as u16);
         let command_width = commands
             .iter()
             .map(|(command, suffix, _)| command.width() + suffix.width())
@@ -223,16 +239,15 @@ impl PaneRenderer {
         const COMMAND_SPACING: u16 = 2;
         let command_table_width = command_width + COMMAND_SPACING + description_width;
 
-        let help_height = (header.len() + commands.len() + footer.len()) as u16;
+        let help_height = (header.len() + commands.len()) as u16 + FOOTER_HEIGHT;
         if area.height < help_height {
             return;
         }
 
         let help_width = header
             .iter()
-            .chain(&footer)
             .map(|line| line.width() as u16)
-            .chain(std::iter::once(command_table_width))
+            .chain([footer_widths.iter().sum(), command_table_width])
             .max()
             .unwrap_or_default();
         if area.width < help_width {
@@ -271,7 +286,7 @@ impl PaneRenderer {
         let [header_area, commands_area, footer_area] = Layout::vertical([
             Constraint::Length(header.len() as u16),
             Constraint::Length(commands.len() as u16),
-            Constraint::Length(footer.len() as u16),
+            Constraint::Length(FOOTER_HEIGHT),
         ])
         .areas(help_area);
 
@@ -296,12 +311,22 @@ impl PaneRenderer {
             ],
         )
         .column_spacing(COMMAND_SPACING)
-        .flex(tui::layout::Flex::Legacy);
+        .flex(Flex::Legacy);
         StatefulWidget::render(table, commands_area, surface, &mut TableState::default());
 
-        Paragraph::new(footer.to_vec())
-            .alignment(Alignment::Center)
-            .render(footer_area, surface);
+        let [prefix_area, link_area] = Layout::horizontal(footer_widths.map(Constraint::Length))
+            .flex(Flex::Center)
+            .areas(footer_area.clip_top(1));
+        let [prefix, link_label] = footer;
+        prefix.render(prefix_area, surface);
+        link_label.render(link_area, surface);
+
+        let mut identity = DefaultHasher::new();
+        ("welcome-project", view).hash(&mut identity);
+        if let Some(link) = Hyperlink::new(identity.finish(), PROJECT_URL.into()) {
+            let id = hyperlinks.insert(link);
+            hyperlinks.set(link_area, id);
+        }
     }
 
     #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
@@ -309,42 +334,46 @@ impl PaneRenderer {
         syntax_cache: &mut syntax_cache::ViewportSyntaxCache,
         editor: &Editor,
         options: PaneOptions,
-        doc: &Document,
+        doc: PresentedDocument<'_>,
         view: &View,
-        viewport: Rect,
+        content: Rect,
         surface: &mut Surface,
         is_focused: bool,
-        hyperlinks: &mut ui_core::hyperlinks::HyperlinkBuffer,
+        hyperlinks: &mut HyperlinkBuffer,
     ) -> Option<DisplayPosition> {
-        if doc.is_binary() || doc.review().is_some() {
+        if doc.source().is_binary() || doc.source().review().is_some() {
             *syntax_cache = syntax_cache::ViewportSyntaxCache::default();
         }
-        if doc.is_binary() {
-            Self::render_view_border(editor, view, viewport, surface);
+        if doc.source().is_binary() {
+            Self::render_view_border(editor, view, options.area, surface);
             return None;
         }
-        let layout = view.layout(doc, Some(&editor.theme));
+        if content.is_empty() {
+            return None;
+        }
+        let layout = view.layout_presented(doc, Some(&editor.theme));
         let inner = layout.viewport;
-        let area = view.content_area(doc);
-        if area.is_empty() {
-            return None;
-        }
         let theme = &editor.theme;
         let config = editor.config();
+        let ranges = layout.visible_byte_ranges();
 
         let mut decorations = DecorationManager::default();
-        decorations.add_decoration(text_decorations::conflicts::line_backgrounds(doc, theme));
-        decorations.add_decoration(text_decorations::links::DocumentLinks::new(
-            doc, view.id, hyperlinks,
-        ));
-        if doc.review().is_some() {
+        if !doc.conflict_presentation().markers.is_empty() {
+            decorations.add_decoration(text_decorations::conflicts::line_backgrounds(doc, theme));
+        }
+        if !doc.document_links().is_empty() {
+            decorations.add_decoration(text_decorations::links::DocumentLinks::new(
+                doc, view.id, hyperlinks,
+            ));
+        }
+        if doc.source().review().is_some() {
             decorations.add_decoration(crate::ui::change_review::document::line_backgrounds(
                 doc, theme,
             ));
         }
 
-        if doc.breadcrumb_enabled() && !area.is_empty() {
-            Self::render_breadcrumb(editor, doc, view, area.with_height(1), surface);
+        if inner.height < content.height {
+            Self::render_breadcrumb(editor, doc, view, content.with_height(1), surface);
         }
 
         if is_focused && config.cursor.highlight_line {
@@ -356,7 +385,7 @@ impl PaneRenderer {
         }
 
         // Set DAP highlights, if needed.
-        if let Some(frame) = editor.debugger_frame_in_document(doc)
+        if let Some(frame) = editor.debugger_frame_in_document(doc.source())
             && let Some(dap_line) = view::debugger::source::line_index(frame.line)
         {
             let style = theme.get("ui.highlight.frameline");
@@ -370,55 +399,9 @@ impl PaneRenderer {
             decorations.add_decoration(line_decoration);
         }
 
-        let mut overlays = Vec::new();
-        if let Some(highlights) =
-            crate::ui::change_review::document::highlights(doc, &layout, theme)
-        {
-            overlays.push(highlights);
-        }
+        let overlays = Self::overlays(editor, doc, view, &layout, &ranges, options, is_focused);
 
-        if doc
-            .language_config()
-            .and_then(|config| config.rainbow_brackets)
-            .unwrap_or(config.rainbow_brackets.enable)
-            && let Some(overlay) = highlights::rainbow_highlights(doc, &layout, theme)
-        {
-            overlays.push(overlay);
-        }
-
-        if let Some(overlay) = highlights::document_link_highlights(doc, theme) {
-            overlays.push(overlay);
-        }
-
-        overlays.push(highlights::overlay_highlights(&layout));
-
-        highlights::diagnostic_highlights(doc, theme, &mut overlays);
-
-        if is_focused {
-            if config.lsp.document_highlight.auto_trigger
-                && let Some(overlay) = highlights::document_highlights(doc, view, theme)
-            {
-                overlays.push(overlay);
-            }
-            if let Some(tabstops) = highlights::tabstop_highlights(doc, theme) {
-                overlays.push(tabstops);
-            }
-            overlays.push(highlights::selection_highlights(
-                editor.mode(),
-                doc,
-                view,
-                theme,
-                &config.cursor,
-                options.terminal_focused,
-                options.is_cursor_owner,
-            ));
-            if let Some(overlay) = highlights::matching_bracket_highlight(view, doc, theme) {
-                overlays.push(overlay);
-            }
-        }
-
-        let gutter_overflow = view.gutter_offset(doc) == 0;
-        if !gutter_overflow {
+        if inner.width < content.width {
             Self::render_gutter(
                 editor,
                 doc,
@@ -444,83 +427,20 @@ impl PaneRenderer {
                 primary_cursor,
             });
         }
-        if is_focused
-            && editor.mode() == Mode::Insert
-            && let Some(completion) = doc.inline_completion(view.id)
-        {
-            let line = doc.text().char_to_line_idx(completion.cursor);
-            let line_end =
-                editor_core::line_ending::line_end_char_index(&doc.text().slice(..), line);
-            decorations.add_decoration(
-                text_decorations::inline_completion::InlineCompletionDecoration::new(
-                    completion,
-                    theme
-                        .try_get_exact("ui.virtual.inline-completion")
-                        .unwrap_or_else(|| theme.get("ui.virtual.inlay-hint")),
-                    layout.format.clone(),
-                    line_end,
-                ),
-            );
-        }
-        let width = view.inner_width(doc);
-        let document_config = doc.config.load();
-        let enable_cursor_line = view
-            .diagnostics_handler
-            .show_cursorline_diagnostics(doc, view.id);
-        let inline_diagnostic_config = view::annotations::diagnostics::prepare_inline_diagnostics(
-            &document_config.diagnostics.inline,
-            width,
-            enable_cursor_line,
-        );
-        decorations.add_decoration(InlineDiagnostics::new(
+        decorations::add(
+            editor,
+            &config,
             doc,
-            theme,
-            primary_cursor,
-            inline_diagnostic_config,
-            document_config.diagnostics.end_of_line.severity,
-            document_config.icons,
-        ));
-        if config.inline_blame.show != editor_config::InlineBlameShow::Never {
-            decorations.add_decoration(text_decorations::blame::InlineBlame::new(
-                doc,
-                view.id,
-                &config.inline_blame,
-                theme
-                    .try_get_exact("ui.virtual.inline-blame")
-                    .unwrap_or_else(|| theme.get("ui.virtual.inlay-hint")),
-            ));
-        }
-        let hidden_line = if is_focused && editor.mode() == Mode::Insert {
-            doc.inline_completion(view.id)
-                .map(|completion| doc.text().char_to_line_idx(completion.cursor))
-        } else {
-            None
-        };
-        decorations.add_decoration(text_decorations::debug_values::DebugValues::new(
-            doc.text(),
-            editor
-                .debugger_frame_in_document(doc)
-                .map_or(&[], |_| editor.debugger_inline_values(view.id)),
-            theme
-                .try_get_exact("ui.virtual.debug-value")
-                .unwrap_or_else(|| theme.get("ui.virtual.inlay-hint")),
-            hidden_line,
-        ));
-        if document_config.lsp.enable && document_config.lsp.code_lenses.enable {
-            decorations.add_decoration(text_decorations::code_lenses::CodeLensDecoration::new(
-                doc.text(),
-                doc.code_lenses(),
-                theme
-                    .try_get_exact("ui.virtual.code-lens")
-                    .unwrap_or_else(|| theme.get("ui.virtual.inlay-hint")),
-                hidden_line,
-            ));
-        }
-        if doc.review().is_some() {
+            view,
+            &layout,
+            is_focused,
+            &mut decorations,
+        );
+        if doc.source().review().is_some() {
             render_document(surface, doc, &layout, overlays, theme, decorations);
         } else {
-            let styles = syntax_cache.styles(doc, &layout, editor.theme.revision(), || {
-                highlights::document_syntax_styles(doc, &layout, theme)
+            let styles = syntax_cache.styles(doc, &ranges, editor.theme.revision(), || {
+                highlights::document_syntax_styles(doc, &ranges, theme)
             });
             super::super::document::render_document_with_styles(
                 surface,
@@ -533,11 +453,22 @@ impl PaneRenderer {
             );
         }
 
-        if editor.config().welcome_screen && doc.version() == 0 && doc.is_welcome {
-            Self::render_welcome(theme, inner, surface, options.true_color);
+        if doc.is_live()
+            && editor.config().welcome_screen
+            && doc.source().version() == 0
+            && doc.source().is_welcome
+        {
+            Self::render_welcome(
+                theme,
+                inner,
+                surface,
+                options.true_color,
+                view.id,
+                hyperlinks,
+            );
         }
 
-        Self::render_view_border(editor, view, viewport, surface);
+        Self::render_view_border(editor, view, options.area, surface);
 
         if config.diagnostics.inline.disabled()
             && config.diagnostics.end_of_line.severity == DiagnosticFilter::Disable
@@ -549,6 +480,76 @@ impl PaneRenderer {
             position.row += inner.y as usize;
             position
         })
+    }
+
+    fn overlays(
+        editor: &Editor,
+        doc: PresentedDocument<'_>,
+        view: &View,
+        layout: &view::view::ViewLayout,
+        ranges: &[std::ops::Range<usize>],
+        options: PaneOptions,
+        is_focused: bool,
+    ) -> Vec<editor_core::highlight::OverlayHighlights> {
+        let theme = &editor.theme;
+        let config = editor.config();
+        let mut overlays = Vec::new();
+        if let Some(highlights) = crate::ui::change_review::document::highlights(doc, layout, theme)
+        {
+            overlays.push(highlights);
+        }
+
+        if doc
+            .source()
+            .language_config()
+            .and_then(|config| config.rainbow_brackets)
+            .unwrap_or(config.rainbow_brackets.enable)
+            && let Some(overlay) = highlights::rainbow_highlights(doc, ranges, theme)
+        {
+            overlays.push(overlay);
+        }
+
+        if let Some(overlay) = highlights::document_link_highlights(doc, theme) {
+            overlays.push(overlay);
+        }
+
+        overlays.push(highlights::overlay_highlights(layout, ranges));
+
+        // Diagnostics and search matches take precedence over symbol references.
+        if is_focused
+            && config.lsp.document_highlight.auto_trigger
+            && let Some(overlay) = highlights::document_highlights(doc, view, theme)
+        {
+            overlays.push(overlay);
+        }
+
+        highlights::diagnostic_highlights(doc, theme, &mut overlays);
+        if let Some(highlight) = doc.search_highlight(view.id)
+            && let Some(query) = highlight.visible_query(config.search.highlight)
+            && let Some(overlay) = highlights::search_highlights(query, layout, ranges, theme)
+        {
+            overlays.push(overlay);
+        }
+
+        if is_focused {
+            if let Some(tabstops) = highlights::tabstop_highlights(doc, theme) {
+                overlays.push(tabstops);
+            }
+            overlays.push(highlights::selection_highlights(
+                editor.mode(),
+                doc,
+                view,
+                theme,
+                &config.cursor,
+                options.terminal_focused,
+                options.is_cursor_owner,
+            ));
+            if let Some(overlay) = highlights::matching_bracket_highlight(view, doc, theme) {
+                overlays.push(overlay);
+            }
+        }
+
+        overlays
     }
 
     fn render_view_border(editor: &Editor, view: &View, viewport: Rect, surface: &mut Surface) {
@@ -566,7 +567,7 @@ impl PaneRenderer {
 
     fn render_rulers(
         editor: &Editor,
-        doc: &Document,
+        doc: PresentedDocument<'_>,
         view: &View,
         viewport: Rect,
         surface: &mut Surface,
@@ -587,6 +588,7 @@ impl PaneRenderer {
         };
 
         let rulers = doc
+            .source()
             .language_config()
             .and_then(|config| config.rulers.as_ref())
             .unwrap_or(editor_rulers);
@@ -615,12 +617,19 @@ impl PaneRenderer {
     }
 
     fn render_bufferline(editor: &Editor, viewport: Rect, surface: &mut Surface) {
-        surface.clear_with(
-            viewport,
-            editor
-                .theme
-                .try_get("ui.bufferline.background")
-                .unwrap_or_else(|| editor.theme.get("ui.statusline")),
+        let config = editor.config();
+        let row_style = editor
+            .theme
+            .try_get("ui.bufferline.background")
+            .unwrap_or_else(|| editor.theme.get("ui.statusline"));
+        surface.clear_with(viewport, row_style);
+        let separator_style = editor
+            .theme
+            .try_get_exact("ui.bufferline.separator")
+            .unwrap_or_default();
+        let separator = Span::styled(
+            config.bufferline.separator.as_str(),
+            row_style.patch(separator_style),
         );
 
         let bufferline_active = editor
@@ -655,7 +664,7 @@ impl PaneRenderer {
                 };
 
                 let source_path = doc.display_metadata().source_path;
-                let show_file_icon = editor.config().icons && source_path.is_some();
+                let show_file_icon = config.icons && source_path.is_some();
                 let modified = if doc.is_modified() { "[+]" } else { "" };
 
                 if show_file_icon && let Some(path) = source_path {
@@ -674,38 +683,20 @@ impl PaneRenderer {
             })
             .collect();
 
-        super::super::bufferline::render(&titles, current_tab, viewport, surface);
+        super::super::bufferline::render(&titles, current_tab, separator, viewport, surface);
     }
 
     #[allow(clippy::too_many_lines)]
     fn render_breadcrumb(
         editor: &Editor,
-        doc: &Document,
+        doc: PresentedDocument<'_>,
         view: &View,
         viewport: Rect,
         surface: &mut Surface,
     ) {
         use editor_config::BreadcrumbPathOptions::{File, Full};
 
-        #[inline]
-        #[must_use]
-        fn draw_element(
-            surface: &mut Surface,
-            viewport: Rect,
-            x: u16,
-            content: &str,
-            style: Style,
-        ) -> u16 {
-            let remaining = viewport.right().saturating_sub(x) as usize;
-            surface
-                .set_stringn(x, viewport.y, content, remaining, style)
-                .0
-        }
-
         let config = editor.config();
-
-        // PERF: Render directly into the surface to avoid allocating a span list every frame.
-
         let style = editor
             .theme
             .try_get_exact("ui.breadcrumb")
@@ -713,14 +704,47 @@ impl PaneRenderer {
 
         surface.clear_with(viewport, style);
 
-        let mut x = viewport.x.saturating_add(1);
+        let start_x = viewport.x.saturating_add(1);
+        let mut x = start_x;
+        let separator = &config.breadcrumb.separator;
+        let separator_width = visible_grapheme_widths(separator).sum::<usize>();
+        let separator_style = style.patch(
+            editor
+                .theme
+                .try_get_exact("ui.breadcrumb.separator")
+                .unwrap_or_default(),
+        );
 
-        let separator = " > ";
-        let separator_style = editor.theme.get("ui.breadcrumb.separator");
-        let mut draw_separator = false;
+        // Render directly into the surface. A separator and the first visible
+        // grapheme of the next crumb must fit together.
+        let mut draw_segment = |content: &str, style| {
+            let mut widths = visible_grapheme_widths(content);
+            let Some(first_width) = widths.next() else {
+                return true;
+            };
+            let gap = if x == start_x { 0 } else { separator_width };
+            let available = usize::from(viewport.right().saturating_sub(x));
+            if gap.saturating_add(first_width) > available {
+                return false;
+            }
+            if gap > 0 {
+                x = surface
+                    .set_stringn(x, viewport.y, separator, gap, separator_style)
+                    .0;
+            }
+            let remaining = available - gap;
+            x = surface
+                .set_stringn(x, viewport.y, content, remaining, style)
+                .0;
+            // Stop the trail when the current crumb was clipped, even if a
+            // wide grapheme left an unused cell at the right edge.
+            widths
+                .try_fold(remaining - first_width, usize::checked_sub)
+                .is_some()
+        };
 
         if matches!(config.breadcrumb.path, Full | File) {
-            if let Some(path) = doc.display_path() {
+            if let Some(path) = doc.source().display_path() {
                 let mut components = path.components().peekable();
                 let file_only = matches!(config.breadcrumb.path, File);
 
@@ -733,12 +757,6 @@ impl PaneRenderer {
                     let Some(component) = component else {
                         break;
                     };
-                    if draw_separator {
-                        x = draw_element(surface, viewport, x, separator, separator_style);
-                    } else {
-                        draw_separator = true;
-                    }
-
                     let segment = component.as_os_str().to_string_lossy();
                     let is_directory = !file_only && components.peek().is_some();
 
@@ -748,46 +766,41 @@ impl PaneRenderer {
                         style
                     };
 
-                    x = draw_element(surface, viewport, x, &segment, style);
-
+                    if !draw_segment(&segment, style) {
+                        return;
+                    }
                     if file_only {
                         break;
                     }
                 }
-            } else {
-                // Handle `[scratch]`
-                x = draw_element(surface, viewport, x, &doc.display_name(), style);
+            } else if !draw_segment(&doc.source().display_name(), style) {
+                return;
             }
         }
 
         // Draw symbols, if any.
         if let Some(breadcrumb) = doc.breadcrumbs(view.id) {
             for symbol in breadcrumb.iter() {
-                if draw_separator {
-                    x = draw_element(surface, viewport, x, separator, separator_style);
-                } else {
-                    draw_separator = true;
-                }
-
                 let style = editor
                     .theme
                     .get(crate::ui::lsp::symbol_kind_scope(symbol.kind));
 
-                x = draw_element(surface, viewport, x, symbol.name.as_ref(), style);
+                if !draw_segment(symbol.name.as_ref(), style) {
+                    break;
+                }
             }
         }
     }
 
     fn render_gutter<'d>(
         editor: &'d Editor,
-        doc: &'d Document,
+        doc: PresentedDocument<'d>,
         view: &View,
         theme: &Theme,
         layout: &view::view::ViewLayout,
         is_focused: bool,
         decoration_manager: &mut DecorationManager<'d>,
     ) {
-        let viewport = view.content_area(doc);
         let text = doc.text().slice(..);
         let cursors: Rc<[_]> = doc
             .selection(view.id)
@@ -795,14 +808,14 @@ impl PaneRenderer {
             .map(|range| layout.block_line_at_pos(range.cursor(text)))
             .collect();
 
-        let mut offset = 0;
+        let mut x = view.area.x;
 
         let gutter_style = theme.get("ui.gutter");
         let gutter_selected_style = theme.get("ui.gutter.selected");
         let gutter_style_virtual = theme.get("ui.gutter.virtual");
         let gutter_selected_style_virtual = theme.get("ui.gutter.selected.virtual");
 
-        for &gutter_type in view.gutters_for(doc) {
+        for &gutter_type in view.gutters_for(doc.source()) {
             let mut gutter =
                 super::super::gutter::style(gutter_type, editor, doc, view, theme, is_focused);
             let width = view::gutter::width(gutter_type, view, doc);
@@ -812,7 +825,6 @@ impl PaneRenderer {
             let gutter_decoration = move |renderer: &mut TextRenderer, pos: LinePos| {
                 // TODO handle softwrap in gutters
                 let selected = cursors.contains(&pos.doc_line);
-                let x = viewport.x + offset;
                 let y = pos.visual_line;
 
                 let gutter_style = match (selected, pos.first_visual_line) {
@@ -841,12 +853,12 @@ impl PaneRenderer {
             };
             decoration_manager.add_decoration(gutter_decoration);
 
-            offset += width as u16;
+            x = x.saturating_add(width as u16);
         }
     }
 
     fn render_diagnostics(
-        doc: &Document,
+        doc: PresentedDocument<'_>,
         view: &View,
         viewport: Rect,
         surface: &mut Surface,
@@ -910,7 +922,7 @@ impl PaneRenderer {
 
     /// Apply the highlighting on the lines where a cursor is active
     fn cursorline(
-        doc: &Document,
+        doc: PresentedDocument<'_>,
         view: &View,
         theme: &Theme,
         layout: &view::view::ViewLayout,
@@ -947,7 +959,7 @@ impl PaneRenderer {
 
     /// Apply the highlighting on the columns where a cursor is active
     fn highlight_cursorcolumn(
-        doc: &Document,
+        doc: PresentedDocument<'_>,
         view: &View,
         surface: &mut Surface,
         theme: &Theme,
@@ -996,6 +1008,83 @@ impl PaneRenderer {
                     surface.set_style(area, secondary_style)
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn breadcrumb_clips_at_segment_boundaries() -> anyhow::Result<()> {
+        let mut app = crate::ui::picker::test::application(false)?;
+        let workspace = tempfile::tempdir()?;
+        let root = stdx::path::canonicalize(workspace.path());
+        std::fs::create_dir(root.join(".git"))?;
+        std::fs::create_dir(root.join("a"))?;
+
+        let mut config = (*app.editor.config()).clone();
+        config.breadcrumb = toml::from_str("enable = true\nseparator = '界'")?;
+        app.apply_config_update(crate::config::ConfigEvent::UpdateEditor(Box::new(config)));
+        let document = view::current_ref!(app.editor).1.id();
+
+        for (file, width, expected) in [
+            ("b.rs", 3, " a "),
+            ("b.rs", 4, " a  "),
+            ("b.rs", 5, " a界 b"),
+            ("語.rs", 5, " a   "),
+            ("語.rs", 6, " a界 語 "),
+        ] {
+            app.editor
+                .set_doc_path(document, &root.join("a").join(file));
+            let (view, doc) = view::current_ref!(app.editor);
+            assert_eq!(
+                doc.display_path().unwrap(),
+                std::path::Path::new("a").join(file)
+            );
+            let viewport = Rect::new(2, 1, width, 1);
+            let mut surface = Surface::empty(Rect::new(0, 0, 10, 3));
+            surface[(1, 1)].set_symbol("L");
+            surface[(viewport.right(), 1)].set_symbol("R");
+
+            PaneRenderer::render_breadcrumb(&app.editor, doc.into(), view, viewport, &mut surface);
+
+            let text: String = (viewport.left()..viewport.right())
+                .map(|x| surface[(x, viewport.y)].symbol())
+                .collect();
+            assert_eq!(text, expected, "file={file}, width={width}");
+            assert_eq!(surface[(1, 1)].symbol(), "L");
+            assert_eq!(surface[(viewport.right(), 1)].symbol(), "R");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn welcome_links_only_the_repository_label() {
+        for width in [50, 100] {
+            let area = Rect::new(3, 2, width, 24);
+            let mut surface = Surface::empty(area);
+            let mut hyperlinks = HyperlinkBuffer::new(area);
+            PaneRenderer::render_welcome(
+                &Theme::default(),
+                area,
+                &mut surface,
+                false,
+                ViewId::default(),
+                &mut hyperlinks,
+            );
+
+            let mut linked_text = String::new();
+            for y in area.y..area.bottom() {
+                for x in area.x..area.right() {
+                    if let Some(link) = hyperlinks.get(x, y) {
+                        assert_eq!(link.uri(), "https://github.com/mitos-editor/mitos");
+                        linked_text.push_str(surface[(x, y)].symbol());
+                    }
+                }
+            }
+            assert_eq!(linked_text, "github.com/mitos-editor/mitos");
         }
     }
 }

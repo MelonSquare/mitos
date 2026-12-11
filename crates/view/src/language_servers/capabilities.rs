@@ -3,7 +3,28 @@
 use language_config::LanguageServerFeature;
 use lsp_client::lsp;
 
-pub(crate) fn supports_feature(
+pub(crate) fn document_selector_method(feature: LanguageServerFeature) -> Option<&'static str> {
+    use lsp::request::{self, Request as _};
+    Some(match feature {
+        LanguageServerFeature::GotoDeclaration => request::GotoDeclaration::METHOD,
+        LanguageServerFeature::GotoTypeDefinition => request::GotoTypeDefinition::METHOD,
+        LanguageServerFeature::GotoImplementation => request::GotoImplementation::METHOD,
+        LanguageServerFeature::DocumentColors => request::DocumentColor::METHOD,
+        LanguageServerFeature::FoldingRanges => request::FoldingRangeRequest::METHOD,
+        LanguageServerFeature::SelectionRanges => request::SelectionRangeRequest::METHOD,
+        LanguageServerFeature::CallHierarchy => request::CallHierarchyPrepare::METHOD,
+        LanguageServerFeature::SemanticTokens => request::SemanticTokensFullRequest::METHOD,
+        LanguageServerFeature::InlayHints => request::InlayHintRequest::METHOD,
+        LanguageServerFeature::InlineValues => request::InlineValueRequest::METHOD,
+        LanguageServerFeature::LinkedEditing => request::LinkedEditingRange::METHOD,
+        LanguageServerFeature::PullDiagnostics => request::DocumentDiagnosticRequest::METHOD,
+        _ => return None,
+    })
+}
+
+/// Whether the server advertises a feature used by Mitos.
+/// Push diagnostics have no capability flag and are always permitted.
+pub fn supports_feature(
     capabilities: &lsp::ServerCapabilities,
     feature: LanguageServerFeature,
 ) -> bool {
@@ -29,7 +50,8 @@ pub(crate) fn supports_feature(
             capabilities.type_definition_provider,
             Some(
                 TypeDefinitionProviderCapability::Simple(true)
-                    | TypeDefinitionProviderCapability::Options(_),
+                    | TypeDefinitionProviderCapability::Options(_)
+                    | TypeDefinitionProviderCapability::RegistrationOptions(_),
             )
         ),
         LanguageServerFeature::GotoReference => matches!(
@@ -40,7 +62,8 @@ pub(crate) fn supports_feature(
             capabilities.implementation_provider,
             Some(
                 ImplementationProviderCapability::Simple(true)
-                    | ImplementationProviderCapability::Options(_),
+                    | ImplementationProviderCapability::Options(_)
+                    | ImplementationProviderCapability::RegistrationOptions(_),
             )
         ),
         LanguageServerFeature::SignatureHelp => capabilities.signature_help_provider.is_some(),
@@ -82,7 +105,7 @@ pub(crate) fn supports_feature(
         ),
         LanguageServerFeature::InlayHints => matches!(
             capabilities.inlay_hint_provider,
-            Some(OneOf::Left(true) | OneOf::Right(InlayHintServerCapabilities::Options(_)))
+            Some(OneOf::Left(true) | OneOf::Right(_))
         ),
         LanguageServerFeature::DocumentColors => matches!(
             capabilities.color_provider,
@@ -97,16 +120,85 @@ pub(crate) fn supports_feature(
             Some(
                 CallHierarchyServerCapability::Simple(true)
                     | CallHierarchyServerCapability::Options(_)
+                    | CallHierarchyServerCapability::RegistrationOptions(_)
+            )
+        ),
+        LanguageServerFeature::SemanticTokens => capabilities
+            .semantic_tokens_provider
+            .as_ref()
+            .is_some_and(|provider| {
+                let options = match provider {
+                    lsp::SemanticTokensServerCapabilities::SemanticTokensOptions(options) => {
+                        options
+                    }
+                    lsp::SemanticTokensServerCapabilities::SemanticTokensRegistrationOptions(
+                        options,
+                    ) => &options.semantic_tokens_options,
+                };
+                matches!(options.range, Some(OneOf::Left(true) | OneOf::Right(_)))
+                    || matches!(
+                        options.full,
+                        Some(
+                            lsp::SemanticTokensFullOptions::Bool(true)
+                                | lsp::SemanticTokensFullOptions::Delta { .. }
+                        )
+                    )
+            }),
+        LanguageServerFeature::LinkedEditing => matches!(
+            capabilities.linked_editing_range_provider,
+            Some(
+                LinkedEditingRangeServerCapabilities::Simple(true)
+                    | LinkedEditingRangeServerCapabilities::Options(_)
+                    | LinkedEditingRangeServerCapabilities::RegistrationOptions(_)
+            )
+        ),
+        LanguageServerFeature::FoldingRanges => matches!(
+            capabilities.folding_range_provider,
+            Some(
+                FoldingRangeProviderCapability::Simple(true)
+                    | FoldingRangeProviderCapability::FoldingProvider(_)
+                    | FoldingRangeProviderCapability::Options(_)
+            )
+        ),
+        LanguageServerFeature::SelectionRanges => matches!(
+            capabilities.selection_range_provider,
+            Some(
+                SelectionRangeProviderCapability::Simple(true)
+                    | SelectionRangeProviderCapability::Options(_)
+                    | SelectionRangeProviderCapability::RegistrationOptions(_)
             )
         ),
         LanguageServerFeature::CodeLens => capabilities.code_lens_provider.is_some(),
-        LanguageServerFeature::InlineValues => capabilities.inline_value_provider.is_some(),
+        LanguageServerFeature::InlineValues => matches!(
+            capabilities.inline_value_provider,
+            Some(OneOf::Left(true) | OneOf::Right(_))
+        ),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn navigation_registration_options_enable_the_provider() {
+        for (field, feature) in [
+            (
+                "typeDefinitionProvider",
+                LanguageServerFeature::GotoTypeDefinition,
+            ),
+            (
+                "implementationProvider",
+                LanguageServerFeature::GotoImplementation,
+            ),
+        ] {
+            let capabilities = serde_json::from_value(serde_json::json!({
+                field: {"documentSelector": null, "id": "navigation", "workDoneProgress": true}
+            }))
+            .unwrap();
+            assert!(supports_feature(&capabilities, feature));
+        }
+    }
 
     #[test]
     fn advertised_features_respect_boolean_and_option_capabilities() {
@@ -133,6 +225,24 @@ mod tests {
             &capabilities,
             LanguageServerFeature::RenameSymbol
         ));
+    }
+
+    #[test]
+    fn registration_options_and_range_objects_enable_features() {
+        let capabilities: lsp::ServerCapabilities = serde_json::from_value(serde_json::json!({
+            "implementationProvider": {"documentSelector": null, "id": "implementation"},
+            "typeDefinitionProvider": {"documentSelector": null, "id": "types"},
+            "callHierarchyProvider": {"documentSelector": null, "id": "calls"},
+            "semanticTokensProvider": {"legend": {"tokenTypes": [], "tokenModifiers": []}, "range": {}}
+        })).unwrap();
+        for feature in [
+            LanguageServerFeature::GotoImplementation,
+            LanguageServerFeature::GotoTypeDefinition,
+            LanguageServerFeature::CallHierarchy,
+            LanguageServerFeature::SemanticTokens,
+        ] {
+            assert!(supports_feature(&capabilities, feature));
+        }
     }
 
     #[test]

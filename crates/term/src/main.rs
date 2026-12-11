@@ -1,5 +1,6 @@
 use anyhow::{Context, Error, Result};
 use loader::VERSION_AND_GIT_HASH;
+use std::{ffi::OsString, io::IsTerminal};
 use term::application::Application;
 use term::args::Args;
 use term::config::{Config, ConfigLoadError};
@@ -18,16 +19,28 @@ fn setup_logging(verbosity: u64) -> Result<()> {
 }
 
 fn main() -> Result<()> {
+    let resume_token = std::env::var_os("OSC7577_TOKEN");
+    if resume_token.is_some() {
+        // SAFETY: This runs at process entry before the async runtime or editor
+        // starts threads. Children must not inherit the terminal's token.
+        unsafe { std::env::remove_var("OSC7577_TOKEN") };
+    }
     if let Some(result) = term::run_debug_terminal_helper() {
         std::process::exit(result?);
     }
-    let exit_code = main_impl()?;
+    let exit_code = main_impl(resume_token)?;
     std::process::exit(exit_code);
 }
 
 #[tokio::main]
-async fn main_impl() -> Result<i32> {
+async fn main_impl(resume_token: Option<OsString>) -> Result<i32> {
     let args = Args::parse_args().context("could not parse arguments")?;
+    let resume_token = resume_token.filter(|_| {
+        !args.load_tutor
+            && !args.no_restore
+            && std::io::stdin().is_terminal()
+            && std::io::stdout().is_terminal()
+    });
 
     // Informational flags must work without a home directory or user configuration.
     // Help has a higher priority and should be handled separately.
@@ -42,7 +55,8 @@ USAGE:
     mitos [FLAGS] [files]...
 
 ARGS:
-    <files>...    Set the input file to use, position can also be specified via file[:row[:col]]
+    <files>...    Set the input file to use, with an optional position file:row[:col]
+                 or an inclusive line range file:start-end
 
 FLAGS:
     -h, --help                     Print help information
@@ -53,6 +67,8 @@ FLAGS:
                                    'all-languages' or 'all'. 'languages' is filtered according to
                                    user config, 'all-languages' and 'all' are not. If not specified,
                                    the default is the same as 'all', but with languages filtering.
+    --summary                     Show compact health results (requires --health)
+    --no-color                    Disable health output styling (requires --health)
     -g, --grammar {{fetch|build}}    Fetch or builds tree-sitter grammars listed in languages.toml.
     -c, --config <file>            Specify a file to use for configuration
     --migrate-config <file> --stdout
@@ -61,9 +77,11 @@ FLAGS:
     --log <file>                   Specify a file to use for logging
                                    (default file: mitos.log in the cache directory)
     -V, --version                  Print version information
-    --vsplit                       Split all given files vertically into different windows
-    --hsplit                       Split all given files horizontally into different windows
+    --vsplit                       Open files side by side
+    --hsplit                       Open files one above the other
     -w, --working-dir <path>       Specify an initial working directory
+    --resume-session <id>          Restore a terminal resume checkpoint
+    --no-restore                   Start without restoring or saving a session
     +[N]                           Open the first file or piped input at line N, or the last line
                                    if N is not specified.
 ",
@@ -97,7 +115,7 @@ FLAGS:
     }
 
     if args.health {
-        if let Err(err) = term::health::print_health(args.health_arg) {
+        if let Err(err) = term::health::print_health(args.health_arg, args.health_options).await {
             // Piping to for example `head -10` requires special handling:
             // https://stackoverflow.com/a/65760807/7115678
             if err.kind() != std::io::ErrorKind::BrokenPipe {
@@ -173,9 +191,16 @@ FLAGS:
         language::loader::default_lang_loader(resources)
     });
 
+    let resume_config = args
+        .config_file
+        .is_some()
+        .then(|| stdx::path::canonicalize(loader::config_file()));
     // TODO: use the thread local executor to spawn the application task separately from the work pool
     let mut app = Application::new(args, config, lang_loader, workspace_trust)
         .context("unable to start Mitos")?;
+    if let Some(token) = resume_token {
+        app.enable_program_resume(token, resume_config.as_deref());
+    }
     let mut events = app.event_stream();
 
     let exit_code = app.run(&mut events).await?;

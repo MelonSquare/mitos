@@ -4,7 +4,7 @@
 pub use tui::terminal::Cursor;
 use view::graphics::Rect;
 
-use tui::buffer::Buffer as Surface;
+use tui::buffer::{Buffer as Surface, BufferExt as _};
 
 pub type Callback = Box<dyn FnOnce(&mut Compositor, &mut Context)>;
 
@@ -16,7 +16,10 @@ pub enum EventResult {
 
 use crate::job::Jobs;
 use crate::ui::{picker, prompt::PromptSession, Prompt};
-use std::sync::{Arc, Mutex};
+use std::{
+    any::Any,
+    sync::{Arc, Mutex},
+};
 use view::Editor;
 
 pub use ui_core::input::Event;
@@ -24,6 +27,7 @@ pub use ui_core::input::Event;
 /// Terminal input continuations belong to their application, not the shared editor.
 #[derive(Default)]
 pub struct InteractionState {
+    pub(crate) draft_access: Option<crate::application::DraftAccess>,
     /// Whether the current application layout offers the sidebar as a focus target.
     pub sidebar_visible: bool,
     pub count: Option<std::num::NonZeroUsize>,
@@ -31,6 +35,28 @@ pub struct InteractionState {
     pub macro_recording: Option<(char, Vec<ui_core::input::KeyEvent>)>,
     pub macro_replaying: Vec<char>,
     pub mouse_down_range: Option<editor_core::Range>,
+}
+
+/// Input held until a component's asynchronous action establishes its target.
+pub(crate) struct DeferredEvent {
+    event: Event,
+    playback: Vec<char>,
+}
+
+impl DeferredEvent {
+    pub(crate) fn capture(event: &Event, interaction: &mut InteractionState) -> Self {
+        // Record deferred keys when they reach their eventual input target.
+        if interaction.macro_replaying.is_empty()
+            && matches!(event, Event::Key(_))
+            && let Some((_, keys)) = &mut interaction.macro_recording
+        {
+            keys.pop();
+        }
+        Self {
+            event: event.clone(),
+            playback: interaction.macro_replaying.clone(),
+        }
+    }
 }
 
 pub struct Context<'a> {
@@ -47,23 +73,46 @@ pub struct Context<'a> {
 /// Drawing reads editor state; background work belongs to Component::update.
 pub struct DrawContext<'a> {
     pub hyperlinks: std::cell::RefCell<ui_core::hyperlinks::HyperlinkBuffer>,
+    /// Opaque overlays at or above the active cursor owner's layer.
+    pub cursor_exclusions: Vec<Rect>,
     pub config: &'a crate::config::Config,
     pub editor: &'a Editor,
     pub interaction: &'a InteractionState,
     /// Absolute document cursor produced by this frame's focused pane.
     pub editor_cursor: Option<text_layout::DisplayPosition>,
+    /// Earliest requested redraw for an animation drawn in this frame.
+    pub animation_deadline: Option<tokio::time::Instant>,
     pub scroll: Option<usize>,
     pub is_cursor_owner: bool,
+}
+
+impl DrawContext<'_> {
+    pub(crate) fn request_animation_at(&mut self, due: tokio::time::Instant) {
+        self.animation_deadline = Some(self.animation_deadline.map_or(due, |old| old.min(due)));
+    }
+
+    /// Clear the cells and any hyperlinks left underneath them.
+    pub(crate) fn clear_area(&self, surface: &mut Surface, area: Rect, style: theme::Style) {
+        self.hyperlinks.borrow_mut().clear(area);
+        surface.clear_with(area, style);
+    }
+
+    /// Hide the active cursor where an opaque overlay covers its layer.
+    pub fn exclude_cursor(&mut self, area: Rect) {
+        self.cursor_exclusions.push(area);
+    }
 }
 
 impl Context<'_> {
     pub fn draw_context(&self) -> DrawContext<'_> {
         DrawContext {
             hyperlinks: Default::default(),
+            cursor_exclusions: Vec::new(),
             config: self.config.current,
             editor: self.editor,
             interaction: self.interaction,
             editor_cursor: self.editor.cursor().0,
+            animation_deadline: None,
             scroll: self.scroll,
             is_cursor_owner: self.is_cursor_owner,
         }
@@ -77,7 +126,7 @@ impl Context<'_> {
     }
 }
 
-pub trait Component: Any + AnyComponent {
+pub trait Component: Any {
     /// Prepare state, apply ready results and schedule work before drawing.
     fn update(&mut self, _area: Rect, _cx: &mut Context) {}
 
@@ -107,6 +156,7 @@ pub trait Component: Any + AnyComponent {
 
     /// Claim the active cursor, even when it is offscreen or hidden. The topmost
     /// claimant wins; decorative layers leave ownership with the layer below.
+    /// Opaque decorative overlays register their bounds with DrawContext::exclude_cursor.
     fn owns_cursor(&self) -> bool {
         false
     }
@@ -150,6 +200,21 @@ pub struct Compositor {
 }
 
 impl Compositor {
+    pub(crate) fn replay_deferred(&mut self, input: Vec<DeferredEvent>, cx: &mut Context) {
+        for DeferredEvent { event, playback } in input {
+            if cx.editor.should_close() {
+                break;
+            }
+            let previous = std::mem::replace(&mut cx.interaction.macro_replaying, playback);
+            if cx.interaction.macro_replaying.is_empty() {
+                self.handle_event(&event, cx);
+            } else {
+                self.replay_event(&event, cx);
+            }
+            cx.interaction.macro_replaying = previous;
+        }
+    }
+
     pub(crate) fn has_pending_render(&self) -> bool {
         self.layers.iter().any(|layer| layer.has_pending_render())
     }
@@ -221,15 +286,14 @@ impl Compositor {
         *self.prompt_sessions.0.lock().unwrap() = self
             .layers
             .iter()
-            .filter_map(|layer| layer.as_any().downcast_ref::<Prompt>())
+            .filter_map(|layer| (layer.as_ref() as &dyn Any).downcast_ref::<Prompt>())
             .map(|prompt| prompt.session().clone())
             .collect();
     }
 
     pub(crate) fn remove_prompt_sessions(&mut self, sessions: &[PromptSession]) {
         self.layers.retain(|layer| {
-            layer
-                .as_any()
+            (layer.as_ref() as &dyn Any)
                 .downcast_ref::<Prompt>()
                 .is_none_or(|prompt| {
                     !sessions
@@ -293,25 +357,38 @@ impl Compositor {
 
     pub fn render(&mut self, area: Rect, surface: &mut Surface, cx: &mut DrawContext) -> Cursor {
         *cx.hyperlinks.get_mut() = ui_core::hyperlinks::HyperlinkBuffer::new(area);
+        cx.cursor_exclusions.clear();
+        cx.animation_deadline = None;
         let owner = self.layers.iter().rposition(|layer| layer.owns_cursor());
         for (index, layer) in self.layers.iter_mut().enumerate() {
             cx.is_cursor_owner = owner == Some(index);
+            if cx.is_cursor_owner {
+                // Overlays behind the active component cannot cover its cursor.
+                cx.cursor_exclusions.clear();
+            }
             layer.render(area, surface, cx);
         }
         cx.is_cursor_owner = false;
-        owner.map_or(Cursor::Hidden, |index| self.layers[index].cursor(area, cx))
+        let cursor = owner.map_or(Cursor::Hidden, |index| self.layers[index].cursor(area, cx));
+        match cursor {
+            Cursor::Native(pos, _) | Cursor::Software(pos)
+                if cx.cursor_exclusions.iter().any(|area| area.contains(pos)) =>
+            {
+                Cursor::Hidden
+            }
+            _ => cursor,
+        }
     }
 
     pub fn has_component<T: Any>(&self) -> bool {
         self.layers
             .iter()
-            .any(|component| component.as_any().is::<T>())
+            .any(|component| (component.as_ref() as &dyn Any).is::<T>())
     }
 
     pub(crate) fn find_prompt(&mut self, session: &PromptSession) -> Option<&mut Prompt> {
         self.layers.iter_mut().find_map(|layer| {
-            layer
-                .as_any_mut()
+            (layer.as_mut() as &mut dyn Any)
                 .downcast_mut::<Prompt>()
                 .filter(|prompt| prompt.session().same(session))
         })
@@ -320,14 +397,18 @@ impl Compositor {
     pub fn find<T: 'static>(&mut self) -> Option<&mut T> {
         self.layers
             .iter_mut()
-            .find_map(|component| component.as_any_mut().downcast_mut())
+            .find_map(|component| (component.as_mut() as &mut dyn Any).downcast_mut())
+    }
+
+    pub(crate) fn top_mut<T: 'static>(&mut self) -> Option<&mut T> {
+        (self.layers.last_mut()?.as_mut() as &mut dyn Any).downcast_mut()
     }
 
     pub fn find_id<T: 'static>(&mut self, id: &'static str) -> Option<&mut T> {
         self.layers
             .iter_mut()
             .find(|component| component.id() == Some(id))
-            .and_then(|component| component.as_any_mut().downcast_mut())
+            .and_then(|component| (component.as_mut() as &mut dyn Any).downcast_mut())
     }
 
     pub fn need_full_redraw(&mut self) {
@@ -336,77 +417,5 @@ impl Compositor {
 
     pub fn layer_count(&self) -> usize {
         self.layers.len()
-    }
-}
-
-// View casting, taken straight from Cursive
-
-use std::any::Any;
-
-/// A view that can be downcasted to its concrete type.
-///
-/// This trait is automatically implemented for any `T: Component`.
-pub trait AnyComponent {
-    /// Downcast self to a `Any`.
-    fn as_any(&self) -> &dyn Any;
-
-    /// Downcast self to a mutable `Any`.
-    fn as_any_mut(&mut self) -> &mut dyn Any;
-
-    /// Returns a boxed any from a boxed self.
-    ///
-    /// Can be used before `Box::downcast()`.
-    ///
-    /// # Examples
-    ///
-    /// ```rust
-    /// use term::{ui::Text, compositor::Component};
-    /// let boxed: Box<dyn Component> = Box::new(Text::new("text".to_string()));
-    /// let text: Box<Text> = boxed.as_boxed_any().downcast().unwrap();
-    /// ```
-    fn as_boxed_any(self: Box<Self>) -> Box<dyn Any>;
-}
-
-impl<T: Component> AnyComponent for T {
-    /// Downcast self to a `Any`.
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-
-    /// Downcast self to a mutable `Any`.
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
-
-    fn as_boxed_any(self: Box<Self>) -> Box<dyn Any> {
-        self
-    }
-}
-
-impl dyn AnyComponent {
-    /// Attempts to downcast `self` to a concrete type.
-    pub fn downcast_ref<T: Any>(&self) -> Option<&T> {
-        self.as_any().downcast_ref()
-    }
-
-    /// Attempts to downcast `self` to a concrete type.
-    pub fn downcast_mut<T: Any>(&mut self) -> Option<&mut T> {
-        self.as_any_mut().downcast_mut()
-    }
-
-    /// Attempts to downcast `Box<Self>` to a concrete type.
-    pub fn downcast<T: Any>(self: Box<Self>) -> Result<Box<T>, Box<Self>> {
-        // Do the check here + unwrap, so the error
-        // value is `Self` and not `dyn Any`.
-        if self.as_any().is::<T>() {
-            Ok(self.as_boxed_any().downcast().unwrap())
-        } else {
-            Err(self)
-        }
-    }
-
-    /// Checks if this view is of type `T`.
-    pub fn is<T: Any>(&mut self) -> bool {
-        self.as_any().is::<T>()
     }
 }

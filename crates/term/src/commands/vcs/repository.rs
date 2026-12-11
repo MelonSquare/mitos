@@ -11,9 +11,9 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
-use tui::text::Span;
+use tui::text::{Line, Span};
 use vcs::operations::{
-    repository::{Branch, BranchCursor, BranchPage, Worktree},
+    repository::{Branch, BranchCursor, Divergence, Worktree},
     GitRepository, RepositoryOperation,
 };
 use view::{features::git_operations::GitAction, Editor};
@@ -109,63 +109,101 @@ pub(super) fn execute(cx: &mut Context, args: Args, command: Command) -> Result<
 
 struct RepositoryData {
     repo: GitRepository,
+    workspace: PathBuf,
     theme: Arc<theme::Theme>,
 }
 
 impl RepositoryData {
-    fn new(editor: &Editor, repo: GitRepository) -> Self {
+    fn new(editor: &Editor, repo: GitRepository, workspace: PathBuf) -> Self {
         Self {
             repo,
+            workspace,
             theme: Arc::new(editor.theme.clone()),
         }
     }
+}
+
+fn branch_cell(
+    name: Option<&str>,
+    current: bool,
+    data: &RepositoryData,
+) -> tui::widgets::Cell<'static> {
+    Span::styled(
+        format!(
+            "{}{}",
+            if current { "● " } else { "  " },
+            name.unwrap_or("(detached)")
+        ),
+        data.theme.get(if current {
+            "diff.plus"
+        } else if name.is_some() {
+            "string.special.symbol"
+        } else {
+            "ui.text.inactive"
+        }),
+    )
+    .into()
+}
+
+fn divergence_cell(
+    divergence: Option<&Divergence>,
+    data: &RepositoryData,
+) -> tui::widgets::Cell<'static> {
+    let Some(divergence) = divergence else {
+        return Span::styled("—", data.theme.get("ui.text.inactive")).into();
+    };
+    Line::from(vec![
+        Span::styled(
+            format!("↑{}", divergence.ahead),
+            data.theme.get(if divergence.ahead == 0 {
+                "ui.text.inactive"
+            } else {
+                "diff.plus"
+            }),
+        ),
+        Span::raw(" "),
+        Span::styled(
+            format!("↓{}", divergence.behind),
+            data.theme.get(if divergence.behind == 0 {
+                "ui.text.inactive"
+            } else {
+                "diff.minus"
+            }),
+        ),
+    ])
+    .into()
 }
 
 fn branches(
     editor: &Editor,
     repo: GitRepository,
     workspace: PathBuf,
-) -> Picker<Branch, RepositoryData> {
-    let actions = repo.clone();
-    let mut pager = BranchPager::new(editor, repo.clone());
-    let action_repo = repo.clone();
-    let action_workspace = workspace.clone();
+) -> Picker<Arc<Branch>, RepositoryData> {
+    let pager = BranchPager::new(editor, repo.clone());
     Picker::new_with_callback_result(
         editor.redraw().clone(),
         [
-            PickerColumn::new("branch", |branch: &Branch, data: &RepositoryData| {
-                Span::styled(
-                    branch.name.as_str(),
-                    data.theme.get(if branch.current {
-                        "diff.plus"
-                    } else {
-                        "string.special.symbol"
-                    }),
-                )
-                .into()
+            PickerColumn::new("branch", |branch: &Arc<Branch>, data: &RepositoryData| {
+                branch_cell(Some(&branch.name), branch.current, data)
             }),
-            PickerColumn::new("current", |branch: &Branch, data| {
-                Span::styled(
-                    if branch.current { "*" } else { "" },
-                    data.theme.get("diff.plus"),
-                )
-                .into()
+            PickerColumn::new("vs base", |branch: &Arc<Branch>, data| {
+                divergence_cell(branch.divergence.as_ref(), data)
             }),
-            PickerColumn::new("upstream", |branch: &Branch, data| {
+            PickerColumn::new("upstream", |branch: &Arc<Branch>, data| {
                 Span::styled(branch.upstream.as_str(), data.theme.get("string.special")).into()
             }),
         ],
         0,
-        Vec::<Branch>::new(),
-        RepositoryData::new(editor, repo),
-        move |_, branch, _| {
+        Vec::<Arc<Branch>>::new(),
+        RepositoryData::new(editor, repo, workspace),
+        |_, branch, data, _| {
             let action = GitAction::Repository(
-                actions.clone(),
+                data.repo.clone(),
                 RepositoryOperation::SwitchBranch {
                     name: branch.name.clone(),
                 },
             );
-            let workspace = workspace.clone();
+            let workspace = data.workspace.clone();
             PickerCallbackResult::CloseWithCallback(Box::new(move |_, cx| {
                 super::actions::start(cx, workspace, action)
             }))
@@ -182,11 +220,18 @@ fn branches(
             ],
         )
     })
-    .with_item_actions(
+    .with_item_data_actions(
         |maps| &maps.branch_picker,
-        move |_, branch, action| branch_action(&action_repo, &action_workspace, branch, action),
+        |_, branch, data, action| {
+            branch_action(
+                &data.repo,
+                &data.workspace,
+                branch.map(AsRef::as_ref),
+                action,
+            )
+        },
     )
-    .with_editor_updates(move |cx| pager.update(cx))
+    .with_source_updates(pager)
     .with_item_key(|branch| branch.name.clone())
 }
 
@@ -195,28 +240,14 @@ fn worktrees(
     repo: GitRepository,
     workspace: PathBuf,
 ) -> Picker<Worktree, RepositoryData> {
-    let open = repo.clone();
-    let action_repo = repo.clone();
     Picker::new_with_callback_result(
         editor.redraw().clone(),
         [
-            PickerColumn::new("path", |tree: &Worktree, data: &RepositoryData| {
-                Span::styled(
-                    tree.path.display().to_string(),
-                    data.theme.get("ui.text.directory"),
-                )
-                .into()
+            PickerColumn::new("branch", |tree: &Worktree, data: &RepositoryData| {
+                branch_cell(tree.branch.as_deref(), tree.path == data.repo.root(), data)
             }),
-            PickerColumn::new("branch", |tree: &Worktree, data| {
-                Span::styled(
-                    tree.branch.as_deref().unwrap_or("(detached)"),
-                    data.theme.get(if tree.branch.is_some() {
-                        "string.special.symbol"
-                    } else {
-                        "ui.text.inactive"
-                    }),
-                )
-                .into()
+            PickerColumn::new("vs base", |tree: &Worktree, data| {
+                divergence_cell(tree.divergence.as_ref(), data)
             }),
             PickerColumn::new("state", |tree: &Worktree, data| {
                 let (label, scope) = if tree.locked {
@@ -230,13 +261,20 @@ fn worktrees(
                 };
                 Span::styled(label, data.theme.get(scope)).into()
             }),
+            PickerColumn::new("path", |tree: &Worktree, data| {
+                Span::styled(
+                    tree.path.display().to_string(),
+                    data.theme.get("ui.text.directory"),
+                )
+                .into()
+            }),
         ],
-        0,
+        3,
         Vec::<Worktree>::new(),
-        RepositoryData::new(editor, repo),
-        move |_, tree, _| {
+        RepositoryData::new(editor, repo, workspace),
+        |_, tree, data, _| {
             let path = tree.path.clone();
-            let repo = open.clone();
+            let repo = data.repo.clone();
             PickerCallbackResult::CloseWithCallback(Box::new(move |_, cx| {
                 request_open_worktree(cx, repo, path);
             }))
@@ -248,6 +286,11 @@ fn worktrees(
             &maps.worktree_picker,
             &[
                 (PickerAction::Accept, "open"),
+                (PickerAction::Item(PickerItemAction::LockWorktree), "lock"),
+                (
+                    PickerAction::Item(PickerItemAction::UnlockWorktree),
+                    "unlock",
+                ),
                 (
                     PickerAction::Item(PickerItemAction::CreateWorktree),
                     "create",
@@ -259,18 +302,21 @@ fn worktrees(
             ],
         )
     })
-    .with_item_actions(
+    .with_item_data_actions(
         |maps| &maps.worktree_picker,
-        move |_, tree, action| worktree_action(&action_repo, &workspace, tree, action),
+        |_, tree, data, action| worktree_action(&data.repo, &data.workspace, tree, action),
     )
     .with_file_updates(
         editor,
         |data| data.repo.root(),
         |_, _, data, _| Box::pin(async move { data.repo.worktrees().await }),
+        view::features::workspace_changes::Policy {
+            vcs: true,
+            ..Default::default()
+        },
     )
     .with_refresh_generation(editor, super::actions::generation)
     .with_item_key(|tree| tree.path.display().to_string())
-    .refresh_on_vcs_changes()
     .refresh_on_open()
 }
 
@@ -305,7 +351,7 @@ fn branch_action(
     workspace: &Path,
     branch: Option<&Branch>,
     action: PickerItemAction,
-) -> PickerCallbackResult<Branch, RepositoryData> {
+) -> PickerCallbackResult<Arc<Branch>, RepositoryData> {
     match action {
         PickerItemAction::CreateBranch => create_prompt(repo, workspace, false),
         PickerItemAction::DeleteBranch => {
@@ -333,6 +379,22 @@ fn worktree_action(
 ) -> PickerCallbackResult<Worktree, RepositoryData> {
     match action {
         PickerItemAction::CreateWorktree => create_prompt(repo, workspace, true),
+        PickerItemAction::LockWorktree | PickerItemAction::UnlockWorktree => {
+            let Some(tree) = tree.filter(|tree| !tree.main) else {
+                return PickerCallbackResult::KeepOpen;
+            };
+            let repo = repo.clone();
+            let workspace = workspace.to_owned();
+            let path = tree.path.clone();
+            let operation = if action == PickerItemAction::LockWorktree {
+                RepositoryOperation::LockWorktree { path }
+            } else {
+                RepositoryOperation::UnlockWorktree { path }
+            };
+            PickerCallbackResult::KeepOpenWithCallback(Box::new(move |_, cx| {
+                super::actions::start(cx, workspace, GitAction::Repository(repo, operation));
+            }))
+        }
         PickerItemAction::RemoveWorktree => {
             let Some(tree) = tree else {
                 return PickerCallbackResult::KeepOpen;
@@ -356,6 +418,7 @@ fn create_prompt<T: 'static>(
     worktree: bool,
 ) -> PickerCallbackResult<T, RepositoryData> {
     let repo = repo.clone();
+    let completion_root = repo.root().to_owned();
     let workspace = workspace.to_owned();
     PickerCallbackResult::KeepOpenWithCallback(Box::new(move |compositor, _| {
         compositor.push(Box::new(ui::Prompt::new_with_callback(
@@ -366,7 +429,13 @@ fn create_prompt<T: 'static>(
             }
             .into(),
             None,
-            ui::completers::none,
+            move |editor, input| {
+                if worktree {
+                    ui::completers::directory_at(editor, input, completion_root.clone(), true)
+                } else {
+                    ui::completers::none(editor, input)
+                }
+            },
             move |cx, input, event| {
                 if event != ui::PromptEvent::Validate || input.trim().is_empty() {
                     return None;
@@ -416,12 +485,7 @@ fn create_prompt<T: 'static>(
 
 struct BranchPager {
     repo: GitRepository,
-    cursor: Option<BranchCursor>,
-    pending: Option<tokio::sync::oneshot::Receiver<Result<BranchPage>>>,
-    rows: Vec<Branch>,
-    failed: bool,
-    replacing: bool,
-    replacement: Vec<Branch>,
+    pages: crate::ui::picker::paged::Paged<Arc<Branch>, BranchCursor>,
     dirty: bool,
     changes: view::features::workspace_changes::WorkspaceChanges,
     generation: u64,
@@ -431,7 +495,35 @@ impl BranchPager {
     fn new(editor: &Editor, repo: GitRepository) -> Self {
         use view::features::workspace_changes::{Policy, WorkspaceChanges};
         Self {
-            cursor: Some(repo.branch_cursor()),
+            pages: crate::ui::picker::paged::Paged::new(
+                Some(repo.branch_cursor()),
+                [
+                    "More branches available",
+                    "Loading branches…",
+                    "Complete branch list",
+                ],
+                |branch: &Arc<Branch>| {
+                    std::mem::size_of::<Branch>()
+                        + 128
+                        + 5 * (branch.name.len()
+                            + branch.upstream.len()
+                            + branch
+                                .divergence
+                                .as_ref()
+                                .map_or(0, |counts| counts.base.len() + 40))
+                },
+                |cursor, _cancel| {
+                    Box::pin(async move {
+                        let page = cursor.next_page().await?;
+                        Ok(crate::ui::picker::paged::Page {
+                            rows: page.branches,
+                            next: page.next,
+                        })
+                    })
+                },
+            )
+            .automatic()
+            .with_suspend(BranchCursor::suspend),
             changes: WorkspaceChanges::new(
                 editor,
                 repo.root(),
@@ -443,106 +535,41 @@ impl BranchPager {
             ),
             generation: super::actions::generation(editor),
             repo,
-            pending: None,
-            rows: Vec::new(),
-            failed: false,
-            replacing: true,
-            replacement: Vec::new(),
             dirty: false,
         }
     }
+}
 
-    fn update(&mut self, cx: crate::ui::picker::UpdateContext<'_, Branch>) -> Option<Vec<Branch>> {
+impl crate::ui::picker::PickerSource<Arc<Branch>, RepositoryData> for BranchPager {
+    fn suspend(&mut self) {
+        self.pages.suspend();
+    }
+
+    fn is_pending(&self) -> bool {
+        self.pages.is_pending()
+    }
+
+    fn update(
+        &mut self,
+        cx: crate::ui::picker::UpdateContext<'_, Arc<Branch>>,
+        _input: crate::ui::picker::SourceInput<'_, RepositoryData>,
+    ) -> Option<crate::ui::picker::Update<Arc<Branch>>> {
         let generation = super::actions::generation(cx.editor);
         self.dirty |= self.changes.changed(cx.editor, self.repo.root());
-        // Let an in-flight page publish before starting a queued filesystem refresh.
         if cx.resumed
             || generation != self.generation
-            || (self.pending.is_none() && (self.dirty || self.changes.poll_due(cx.editor)))
+            || (!self.pages.is_pending() && (self.dirty || self.changes.poll_due(cx.editor)))
         {
-            cx.task.cancel();
-            self.pending = None;
-            self.cursor = Some(self.repo.branch_cursor());
-            self.failed = false;
-            self.replacing = true;
-            self.replacement.clear();
+            self.pages.reset(Some(self.repo.branch_cursor()), cx.task);
             self.dirty = false;
             self.generation = generation;
             self.changes.mark_refreshed();
         }
-        let mut changed = false;
-        if let Some(pending) = &mut self.pending {
-            match pending.try_recv() {
-                Ok(result) => {
-                    self.pending = None;
-                    match result {
-                        Ok(page) => {
-                            self.cursor = page.next;
-                            self.changes.mark_refreshed();
-                            if self.replacing {
-                                self.replacement.extend(page.branches);
-                                // Refresh the previously visible prefix together so polling
-                                // cannot remove the selected row merely by restarting at page one.
-                                if self.replacement.len() >= self.rows.len()
-                                    || self.cursor.is_none()
-                                {
-                                    self.rows = std::mem::take(&mut self.replacement);
-                                    self.replacing = false;
-                                    changed = true;
-                                }
-                            } else {
-                                self.rows.extend(page.branches);
-                                changed = true;
-                            }
-                            self.rows.sort_by(|a, b| a.name.cmp(&b.name));
-                        }
-                        Err(error) => {
-                            self.failed = true;
-                            cx.editor.set_error(|| error.to_string());
-                        }
-                    }
-                }
-                Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
-                    self.pending = None;
-                    self.failed = true;
-                }
-                Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
-            }
+        let update = self.pages.update(cx);
+        if update.is_some() || self.pages.is_pending() {
+            self.changes.mark_refreshed();
         }
-        if !changed
-            && self.pending.is_none()
-            && !self.failed
-            && (self.replacing
-                || self.rows.is_empty()
-                || !cx.query.trim().is_empty()
-                || cx.near_end)
-            && let Some(cursor) = self.cursor.clone()
-        {
-            let cancel = cx.task.restart();
-            let redraw = cx.editor.redraw().clone();
-            let (tx, rx) = tokio::sync::oneshot::channel();
-            self.pending = Some(rx);
-            tokio::spawn(async move {
-                if let Some(result) = event::cancelable_future(cursor.next_page(), cancel).await {
-                    let _ = tx.send(result);
-                    redraw.request();
-                }
-            });
-        }
-        *cx.incomplete = self.cursor.is_some() || self.failed;
-        *cx.status = Some(
-            if self.failed {
-                "Branches incomplete; reopen to retry"
-            } else if self.pending.is_some() {
-                "Loading branches…"
-            } else if self.cursor.is_some() {
-                "More branches available"
-            } else {
-                "Complete branch list"
-            }
-            .into(),
-        );
-        changed.then(|| self.rows.clone())
+        update
     }
 }
 

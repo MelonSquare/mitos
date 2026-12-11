@@ -14,12 +14,14 @@ homepage.workspace = true
 event.workspace = true
 ropey.workspace = true
 stdx.workspace = true
+workspace.workspace = true
 
 tokio = { workspace = true, features = ["rt", "rt-multi-thread", "time", "sync", "parking_lot", "macros", "process", "io-util"] }
 parking_lot.workspace = true
 arc-swap.workspace = true
 
 gix = { workspace = true, features = ["worktree-mutation", "attributes", "status", "blame", "revision", "parallel", "max-performance", "sha1", "blocking-http-transport-reqwest-rust-tls"], optional = true }
+gix-fs = { version = "1.0.0", default-features = false, features = ["unstable"], optional = true }
 dunce = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
 text-diff.workspace = true
@@ -28,7 +30,8 @@ anyhow.workspace = true
 log.workspace = true
 
 [features]
-git = ["gix", "dep:dunce", "dep:tempfile"]
+git = ["gix", "dep:gix-fs", "dep:dunce", "dep:tempfile"]
+jj = []
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -18,7 +18,23 @@ impl Editor {
         let path = uri
             .as_path()
             .context("document location requires a local file URI")?;
-        let document = self.open(path, action)?;
+        // A server can reposition the cursor in the focused document while typing.
+        // Reopening that document would switch the editor to normal mode.
+        let focused = self
+            .tree
+            .try_get(self.tree.focus())
+            .and_then(|view| self.document(view.document_id()));
+        let (document, in_place) = match focused {
+            Some(doc)
+                if matches!(action, Action::Replace)
+                    && doc
+                        .path()
+                        .is_some_and(|p| p == stdx::path::canonicalize(path)) =>
+            {
+                (doc.id(), true)
+            }
+            _ => (self.open(path, action)?, false),
+        };
         // Prefer the focused destination, otherwise an existing split. A hidden
         // buffer has no displayed selection to position.
         let target = self
@@ -34,7 +50,12 @@ impl Editor {
                 let selection = Selection::single(range.head, range.anchor);
                 if let Some(view) = target {
                     doc.set_selection(view, selection);
-                    align_view(doc, self.tree.get_mut(view), Align::Center);
+                    if in_place {
+                        // Keep the user's scroll position. Only scroll if the cursor would leave the view.
+                        self.ensure_cursor_in_view(view);
+                    } else {
+                        align_view(doc, self.tree.get_mut(view), Align::Center);
+                    }
                 } else {
                     doc.pending_navigation = Some(selection);
                 }

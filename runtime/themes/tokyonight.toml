@@ -1,10 +1,25 @@
 # Author: Paul Graydon <untimely.creation97@proton.me>
 # License: Apache-2.0 (see licenses/tokyonight.license)
 
+# Source annotations and picker matches can be styled independently.
+# Interface and readonly symbol styles.
+"ui.welcome.heading" = { fg = "aqua" }
+"ui.welcome.command" = { fg = "orange" }
+"variable.readonly" = { fg = "orange" }
+"variable.other.member.readonly" = { fg = "orange" }
+
+"ui.picker.match" = { fg = "aqua" }
+"comment.error" = { fg = "error" }
+"comment.warning" = { fg = "yellow" }
+"comment.info" = { fg = "info" }
+"comment.hint" = { fg = "hint" }
+
 attribute = { fg = "cyan" }
 comment = { fg = "comment", modifiers = ["italic"] }
 "comment.block.documentation" = { fg = "yellow" }
 "comment.line.documentation" = { fg = "yellow" }
+# Doc comments as classified by language servers.
+"comment.documentation" = { fg = "yellow" }
 constant = { fg = "orange" }
 "constant.builtin" = { fg = "aqua" }
 "constant.character" = { fg = "light-green" }
@@ -70,6 +85,7 @@ hint = { fg = "hint" }
 "diagnostic.unnecessary" = { modifiers = ["dim"] }
 "diagnostic.deprecated" = { modifiers = ["crossed_out"] }
 
+"ui.link" = { modifiers = ["underlined"] }
 "ui.background" = { bg = "bg", fg = "fg" }
 "ui.cursor" = { fg = "bg", bg = "gray" }
 "ui.cursor.primary" = { fg = "bg", bg = "fg" }
@@ -99,6 +115,7 @@ hint = { fg = "hint" }
 "ui.virtual.ruler" = { bg = "fg-gutter" }
 "ui.virtual.whitespace" = { fg = "fg-gutter" }
 "ui.virtual.inlay-hint" = {  bg = "bg-inlay", fg = "teal" }
+"ui.virtual.inline-blame" = { fg = "comment" }
 "ui.virtual.jump-label" = {  fg = "orange", modifiers = ["bold"] }
 "ui.window" = { fg = "border", modifiers = ["bold"] }
 

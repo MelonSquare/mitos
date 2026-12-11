@@ -2,9 +2,14 @@
 
 Press `Space g` to choose a version-control action.
 
+For a walkthrough from an edit to a staged change, start with
+[Review and stage changes](./editing-effectively/version-control.md).
+
 Version-control commands use the `vcs_` prefix in keybindings and `vcs-` in command mode.
-Commands that open pickers use the `_picker` suffix in keybindings. Git is
-currently the only supported provider.
+Commands that open pickers use the `_picker` suffix in keybindings.
+
+Git provides the full set of version-control commands.
+[Jujutsu](#jujutsu) also supports per-file diffs.
 
 | Key or command | Action |
 | --- | --- |
@@ -20,8 +25,6 @@ currently the only supported provider.
 `s` means status, `S` stashes, `f` file history, and `l` log.
 
 Find other version-control commands by searching for `vcs-` in the command palette (`Space ?`).
-
-`Space i` also inspects a change, and `Space B` toggles inline blame.
 
 Previously, `Space g` opened changed files directly; that action is now
 `Space g s`. To open changed files directly again, replace the
@@ -65,8 +68,7 @@ versions to compare:
 
 The unsaved comparison is available for listed files with a modified text buffer.
 The preview starts with unsaved edits when available, then unstaged changes, then
-staged changes. `Alt-Left` / `Alt-Right` also switch comparisons, but some
-terminals use those keys for word movement.
+staged changes.
 
 Conflicts with marker lines appear as labeled sections in the preview, including
 unsaved edits. Press `Enter` to open the file and
@@ -81,9 +83,8 @@ preview shows a diff so you can review the result.
 | `Ctrl-t` | Hide or show the preview |
 
 For deleted files, `Enter` opens a review. `Alt-o` also works when the preview is
-hidden. After opening a diff, `Space '` restores the picker, and further
-selections open as reviews. Use `Ctrl-v` / `Ctrl-s` to open them in a vertical /
-horizontal split.
+hidden. After opening a file or diff, `Space '` restores the picker.
+Use `Ctrl-v` to open the selected file to the right or `Ctrl-s` to open it below.
 
 Results refresh as files change, keeping the query and selected file. Remap these
 controls under `[keys.git-picker]`; shared navigation uses `[keys.picker]`.
@@ -147,18 +148,16 @@ after a refresh.
 To review two files side by side:
 
 1. Press `Space g s`, select a file, and press `Alt-o`.
-2. Press `Space '` to restore the picker and select another file.
-3. Press `Ctrl-v` to open the second diff in a vertical split.
-
-Use `Ctrl-w v` / `Ctrl-w s` to split an existing review. The command palette also
-lists the diff commands.
+2. Press `Ctrl-w S` to open a split to the right.
+3. In the new split, press `Space '` to restore the picker, select another file,
+   and press `Alt-o`.
 
 Binary files and submodules show an explanation instead of a text diff. Very
 large files may be rejected, or their diffs shortened with a notice.
 
 ### Inspecting the current change
 
-Press `Space i` or run `:vcs-show-change` to inspect the change at the cursor in a
+Press `Space g i` or run `:vcs-show-change` to inspect the change at the cursor in a
 popup. It compares `HEAD` with the current buffer, including unsaved edits, and
 shows added and removed lines with context and line numbers.
 
@@ -182,44 +181,20 @@ A-r = "restore"
 
 The popup shows the configured restoration shortcut below the change.
 
-### Syntax-aware review
+### Reviewing changes
 
-Line comparison (`engine = "line"`) is the default. Syntax comparison highlights
-changed parts of code while matching code across line breaks, which can make
-reformatted changes easier to read. Review buffers keep syntax highlighting with
-either engine.
+Reviews show the exact added and removed lines, whitespace, line numbers, and
+counts. When source syntax is available, matching code across line breaks helps
+emphasize the parts that changed. Comments, string contents, and literal markup
+whitespace remain significant. A `layout only` label means the syntax matched
+while the text's layout changed.
 
-To enable syntax comparison, add this to `config.toml`:
+Syntax highlighting uses the original source on each side. Files without usable
+syntax, parse errors, and comparisons beyond the syntax limits keep ordinary
+line emphasis. No setup is required.
 
-```toml
-[editor.diff]
-engine = "syntax"
-```
-
-Use `"auto"` to choose syntax comparison for supported languages and line
-comparison for other files. Override the global choice for a language in
-`languages.toml`:
-
-```toml
-[[language]]
-name = "rust"
-diff-engine = "syntax"
-```
-
-Language settings take precedence over `editor.diff.engine`. Run `:config-reload`
-after editing configuration. Open review buffers apply the new setting
-automatically; reopen a popup to update it. The review statusline or popup heading
-shows the active engine.
-
-Both engines show the original added and removed lines, whitespace, line numbers,
-and counts. A `layout only` label means the syntax matched while the text's
-layout changed. Comments and string contents still take part in comparison.
-Syntax comparison does not check whether code behaves the same; moved blocks
-still appear as removed and added text.
-
-If a grammar is missing, code cannot be parsed, or a comparison is too large,
-Mitos falls back to line comparison with a notice. In `auto` mode, unsupported
-languages use line comparison without a notice.
+Comparison does not prove that code behaves the same. Moved blocks still appear
+as removed and added text.
 
 ## Change navigation and restoration
 
@@ -234,7 +209,7 @@ unsaved edits. Use a count such as `3]g` to jump forward three changes.
 
 Restoring replaces each selected hunk in the current buffer. Use `u` to
 undo it. The command does not save the file or change Git's staging area.
-Navigation and restoration use line changes with either comparison engine.
+Navigation and restoration use the exact line changes.
 
 ## Git picker actions
 
@@ -246,6 +221,7 @@ workspace.
 
 | Key | Action |
 | --- | --- |
+| `Alt-Shift-a` | Open the working copies of all matching files |
 | `Alt-s` | Stage the selected file as it exists on disk |
 | `Alt-u` | Unstage the selected file, keeping its working copy |
 | `Alt-z` | Stash all repository changes, after confirmation |
@@ -271,8 +247,9 @@ on disk.
 
 Press `Alt-l` in the changed-file picker or choose `vcs_stash_picker` from the
 command palette to browse the newest 500 stashes. Press `Enter` to browse a
-stash's saved staged version, working tree, and untracked files, then `Enter` on
-a file to review its saved changes. `Alt-Enter` keeps the picker open.
+stash's saved staged version, working tree, and untracked files. Press `Enter`
+on a file to open its saved version or `Alt-o` to open its diff. For deleted
+files, `Enter` opens the diff. `Alt-Enter` keeps the picker open.
 
 In the stash picker, use these shortcuts directly or choose an action with
 `Alt-a`:
@@ -310,7 +287,8 @@ the current directory. Actions that change the repository require
 | `:vcs-branch-create <name>` | Create a branch at the current commit without switching |
 | `:vcs-branch-switch <name>` | Switch to an existing local branch |
 
-Branch and worktree actions do not require a Git executable. Switching keeps
+Branch and worktree actions use Git when repository hooks must run; otherwise
+they do not require a Git executable. Switching keeps
 unrelated staged and unstaged edits and refuses to overwrite modified,
 untracked, or ignored files. Save edited buffers first. Conflicted or sparse
 indexes and switches that change submodules require a terminal checkout.
@@ -324,7 +302,14 @@ one in the file picker. Your open buffers and unsaved edits are kept.
 
 Press `Alt-n` to enter a new worktree path, relative to this picker's
 repository root, then an existing branch name (leave it empty for detached HEAD).
-Press `Alt-d` to confirm removal of the selected worktree.
+Press `Alt-d` to confirm removal of the selected worktree. For an `unavailable`
+worktree, the same action removes only its Git registration, keeping its
+branch and any remaining files. If the worktree is on an unmounted drive, reconnect
+it or lock it instead of removing its registration.
+Press `Alt-l` to lock a linked worktree against removal and pruning, or `Alt-u`
+to unlock it. Locking an already locked worktree preserves its existing reason.
+The main worktree cannot be locked. These actions require workspace trust and
+work even when a linked worktree folder is temporarily unavailable.
 Remap these shortcuts under `[keys.worktree-picker]`. Branch and worktree
 pickers show the active shortcuts along their bottom border when
 `picker.show-keybindings` is enabled.
@@ -397,8 +382,8 @@ back. The status below the search field shows whether more history is available
 or loading.
 
 A `?` in the result count, such as `80/?`, means the full history has not loaded.
-Each picker loads up to 5000 commits and shows a notice when older history is
-excluded.
+For loading controls, see
+[loading large collections](./pickers.md#loading-large-collections).
 
 ### File history
 
@@ -407,9 +392,10 @@ detected renames. The preview shows the selected commit's diff against
 its first parent. `Ctrl-t` hides or shows the preview; `Alt-k` / `Alt-j` or
 `Alt-Up` / `Alt-Down` scroll it.
 
-Press `Enter` to open the diff in a review buffer. `Ctrl-v` / `Ctrl-s` open it in a
-vertical / horizontal split. `Space '` restores the picker with its query and
-selection, so you can open another comparison alongside it.
+Press `Enter` to open the file at the selected commit or `Alt-o` to open its diff
+in a review buffer. For a deletion, `Enter` opens the diff. `Ctrl-v` opens the
+file to the right and `Ctrl-s` opens it below. `Space '` restores the picker
+with its query and selection.
 
 Use `Alt-a` to open the file's version at that commit or choose another parent
 of a merge commit. When browsing from an editable file buffer, it also offers a
@@ -435,8 +421,10 @@ compare with their first parent by default; use `Alt-a` to choose another parent
 `Alt-a` also offers historical versions and comparisons with an open buffer for
 that file.
 
-In the changed-file browser, `Alt-h` returns to the commit browser with its query
-and selection. `Space '` restores the last picker after opening a review.
+In the commit's file browser, `Enter` opens the file at that commit and `Alt-o`
+opens its diff against the selected parent. For a deletion, `Enter` opens the
+diff. `Alt-h` returns to the commit browser with its query and selection.
+`Space '` restores the last picker.
 
 ### Older versions and comparisons
 
@@ -490,7 +478,7 @@ accepts repeated `blame.ignoreRevs` values for individual revisions.
 
 ## Inline blame
 
-Show who last changed the current line with `Space B`. Press it again to hide
+Show who last changed the current line with `Space g t`. Press it again to hide
 annotations. To show them by default, add this to `config.toml`:
 
 ```toml
@@ -523,6 +511,7 @@ conflict or `[m` to move to the previous one.
 
 Place the cursor inside a conflict and press `Space a`. Choose **Accept current**,
 **Accept incoming**, or **Accept both (current then incoming)** to keep that text.
+When the conflict includes the original text, **Accept base** restores it.
 The menu also includes other available code actions.
 
 Press `u` to undo a choice. If you keep both sides, review and edit the combined
@@ -535,6 +524,18 @@ You can also resolve conflicts with commands:
 | `:vcs-conflict-resolve current` | Keep the current side |
 | `:vcs-conflict-resolve incoming` | Keep the incoming side |
 | `:vcs-conflict-resolve both` | Keep current followed by incoming |
+| `:vcs-conflict-resolve base` | Keep the original text, when the conflict includes it |
+| `:vcs-conflict-resolve cursor` | Keep the section under the cursor |
+
+Bind the choices you use most, for example under `Space m`, which matches the
+`[m` and `]m` conflict navigation:
+
+```toml
+[keys.normal.space.m]
+c = ":vcs-conflict-resolve current"
+i = ":vcs-conflict-resolve incoming"
+x = ":vcs-conflict-resolve cursor"
+```
 
 During a merge, **current** is the branch you have checked out and **incoming** is
 the branch you are merging. During a rebase, **current** is the branch you are
@@ -545,5 +546,39 @@ To see the whole file for either side, run `:vcs-conflict-source current` or
 `:vcs-conflict-source incoming`. Use `:vcs-conflict-source base` to see the original
 version. Each version opens in a read-only split. Close it with `:q`.
 
+### Jujutsu conflicts
+
+Mitos also reads conflicts written by Jujutsu's `snapshot` marker style, which
+can have more than two sides:
+
+```text
+<<<<<<< conflict 1 of 1
++++++++ side #1
+first side
+------- base
+original text
++++++++ side #2
+second side
+>>>>>>> conflict 1 of 1 ends
+```
+
+**Current** is the first side and **incoming** the last one; keeping both keeps
+every side in order. Use `:vcs-conflict-resolve cursor` to keep any other
+section. Jujutsu's default `diff` style describes sides as changes rather than
+text, so Mitos leaves those conflicts for you to edit. To get snapshots, set
+`ui.conflict-marker-style = "snapshot"` in your Jujutsu configuration.
+`:vcs-conflict-source` reads Git's index and is unavailable for these conflicts.
+
 If Mitos cannot recognize a conflict, edit the file and remove the marker lines
 yourself.
+
+## Jujutsu
+
+Mitos uses `jj` from your `PATH` to read the parent of the working-copy commit.
+In a [trusted workspace](./workspace-trust.md#jujutsu) with a single parent,
+gutter markers, `:vcs-diff head` (the default), and `:vcs-show-change` compare
+the current file with that parent. Markers refresh when another `jj` command
+changes the working-copy commit.
+
+Changed-file browsing, staging, stashes, branches, history, and blame use Git
+in colocated workspaces.

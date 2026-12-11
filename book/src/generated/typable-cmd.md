@@ -5,14 +5,21 @@
 | `:quit`, `:q` | Close the current view. |
 | `:quit!`, `:q!` | Force close the current view, ignoring unsaved changes. |
 | `:open`, `:o`, `:edit`, `:e` | Open a file from disk into the current view. |
+| `:recent-files`, `:oldfiles` | Open the recent files picker. |
+| `:recover` | Review and recover unsaved file edits from a previous editor run. |
+| `:recover-policy` | Choose whether to keep recovery drafts for this workspace. |
 | `:buffer-close`, `:bc`, `:bclose` | Close the current buffer. |
 | `:buffer-close!`, `:bc!`, `:bclose!` | Close the current buffer forcefully, ignoring unsaved changes. |
 | `:buffer-close-others`, `:bco`, `:bcloseother` | Close all buffers but the currently focused one. |
 | `:buffer-close-others!`, `:bco!`, `:bcloseother!` | Force close all buffers but the currently focused one. |
 | `:buffer-close-all`, `:bca`, `:bcloseall` | Close all buffers without quitting. |
 | `:buffer-close-all!`, `:bca!`, `:bcloseall!` | Force close all buffers ignoring unsaved changes without quitting. |
-| `:buffer-next`, `:bn`, `:bnext` | Goto next buffer. |
-| `:buffer-previous`, `:bp`, `:bprev` | Goto previous buffer. |
+| `:buffer-next`, `:bn`, `:bnext` | Go to next buffer. |
+| `:buffer-previous`, `:bp`, `:bprev` | Go to previous buffer. |
+| `:buffer-move-previous` | Move current buffer one position earlier in the buffer list. |
+| `:buffer-move-next` | Move current buffer one position later in the buffer list. |
+| `:buffer-move-start` | Move current buffer to the start of the buffer list. |
+| `:buffer-move-end` | Move current buffer to the end of the buffer list. |
 | `:write`, `:w` | Write changes to disk. Accepts an optional path (`:write some/path.txt`). |
 | `:write!`, `:w!` | Force write changes to disk creating necessary subdirectories. Accepts an optional path (`:write! some/path.txt`). |
 | `:write-buffer-close`, `:wbc` | Write changes to disk and closes the buffer. Accepts an optional path (`:write-buffer-close some/path.txt`). |
@@ -62,22 +69,27 @@
 | `:lsp-restart` | Restarts the given language servers, or all language servers that are used by the current file if no arguments are supplied |
 | `:lsp-stop` | Stops the given language servers, or all language servers that are used by the current file if no arguments are supplied |
 | `:tree-sitter-scopes` | Display tree sitter scopes, primarily for theming and development. |
-| `:tree-sitter-highlight-name` | Display name of tree-sitter highlight scope under the cursor. |
+| `:highlight-inspect` | Inspect syntax captures, semantic classification, matching theme selectors and styles under the cursor. |
 | `:tree-sitter-layers` | Display language names of tree-sitter injection layers under the cursor. |
 | `:debug-start`, `:dbg` | Start a debug session from a given template with given parameters. |
 | `:debug-remote`, `:dbg-tcp` | Connect to a debug adapter by TCP address and start a debugging session from a given template with given parameters. |
 | `:debug-evaluate` | Evaluate expression in current debug context. |
-| `:split-vertical`, `:vs` | Open the file in a vertical split. |
-| `:split-vertical-new`, `:vnew` | Open a scratch buffer in a vertical split. |
-| `:split-horizontal`, `:hs`, `:sp` | Open the file in a horizontal split. |
-| `:split-horizontal-new`, `:hnew` | Open a scratch buffer in a horizontal split. |
+| `:split-right`, `:vs`, `:split-vertical` | Split right, optionally opening a file. |
+| `:split-right-new`, `:vnew`, `:split-vertical-new` | Open a scratch buffer to the right. |
+| `:split-down`, `:hs`, `:sp`, `:split-horizontal` | Split down, optionally opening a file. |
+| `:split-down-new`, `:hnew`, `:split-horizontal-new` | Open a scratch buffer below. |
+| `:split-left` | Split left, optionally opening a file. |
+| `:split-left-new` | Open a scratch buffer to the left. |
+| `:split-up` | Split up, optionally opening a file. |
+| `:split-up-new` | Open a scratch buffer above. |
 | `:tutor` | Open the tutorial. |
-| `:goto`, `:g` | Goto line number. |
+| `:goto`, `:g` | Go to line number. |
 | `:set-language`, `:lang` | Set the language of current buffer (show current language if no value specified). |
 | `:set-spelling-language`, `:spelling` | Set the spell-checking languages for the current buffer (e.g. `en_US`); a word is flagged only when every language rejects it. Pass `off` to disable, or no value to show the current languages. |
 | `:set-option`, `:set` | Set a config option at runtime.<br>For example to disable smart case search, use `:set search.smart-case false`. |
 | `:toggle-option`, `:toggle` | Toggle a config option at runtime.<br>For example to toggle smart case search, use `:toggle search.smart-case`. |
 | `:get-option`, `:get` | Get the current value of a config option. |
+| `:clear-search-highlights` | Clear search highlights in the focused split. |
 | `:sort` | Stably sort selected contents. Supports --numeric (-n), --natural (-N), --length (-l), --key (-k) REGEX and --ignore-leading-blanks (-b), plus --insensitive (-i) and --reverse (-r). |
 | `:reflow` | Hard-wrap the current selection of lines to a given width. |
 | `:tree-sitter-subtree`, `:ts-subtree` | Display the smallest tree-sitter subtree that spans the primary selection, primarily for debugging queries. |
@@ -97,7 +109,7 @@
 | `:pipe-to` | Pipe each selection to the shell command, ignoring output. |
 | `:run-shell-command`, `:sh`, `:!` | Run a shell command |
 | `:vcs-conflict-next` | Move to the next conflict; pass previous to move backwards. |
-| `:vcs-conflict-resolve` | Keep the current side, incoming side, or both sides of the conflict at the cursor. |
+| `:vcs-conflict-resolve` | Resolve the conflict at the cursor by keeping its current side, incoming side, base, both sides, or the section under the cursor. |
 | `:vcs-conflict-source` | Open the base, current, or incoming version of a conflicted file in a read-only split. |
 | `:vcs-blame` | Show commit details for the current line, with actions to copy the commit ID or message. |
 | `:vcs-branches` | Browse local branches. Press Enter to switch to the selected branch. |
@@ -112,8 +124,8 @@
 | `:vcs-push` | Upload commits from the current branch. Optionally give a remote name. |
 | `:vcs-show-change` | Inspect the current change against HEAD, including deleted lines and unsaved edits. |
 | `:vcs-diff` | Review the current file. Choose head (all changes), staged (next commit), unstaged (saved changes), or buffer (unstaged and unsaved changes). |
-| `:vcs-history` | Browse repository commits. Select a commit, then a file to review its changes. |
-| `:vcs-file-history` | Browse commits that changed the current file, following renames. Enter reviews the selected change; Alt-a offers more comparisons. |
+| `:vcs-history` | Browse repository commits and their files. |
+| `:vcs-file-history` | Browse commits that changed the current file. |
 | `:vcs-diff-refresh` | Reload the current diff. Reviews of past commits keep the versions originally chosen. |
 | `:vcs-diff-open-source` | Open the source at the selected diff line. |
 | `:vcs-diff-open-file` | Open the current file from a diff review. |

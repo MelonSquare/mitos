@@ -38,7 +38,7 @@
 
 (python_function_definition (python_identifier) @function)
 (anonymous_python_function (identifier) @function)
-(function_definition (identifier) @function)
+(function_definition (identifier) @function.definition)
 (export_functions_statement (identifier) @function)
 (addtask_statement (identifier) @function)
 (deltask_statement (identifier) @function)
@@ -76,6 +76,8 @@
 
 (inherit_path) @namespace
 (include_path) @namespace
+(inherit_configuration_directive
+  (identifier) @namespace)
 
 
 (string) @string

@@ -1,6 +1,19 @@
 # NOTE: For contributors looking to modify the theme, please submit a pull request at https://github.com/catppuccin/helix instead of updating this file. Changes are frequently synchronized from the catppuccin/helix theme repository.
 # Syntax highlighting
 # -------------------
+# Source annotations and picker matches can be styled independently.
+# Interface and readonly symbol styles.
+"ui.welcome.heading" = "blue" # fuzzy highlight
+"ui.welcome.command" = "peach"
+"variable.readonly" = "peach"
+"variable.other.member.readonly" = "peach"
+
+"ui.picker.match" = "blue" # fuzzy highlight
+"comment.error" = "red"
+"comment.warning" = "yellow"
+"comment.info" = "sky"
+"comment.hint" = "teal"
+
 "attribute" = "yellow"
 # License: MIT (see licenses/catppuccin.license)
 
@@ -69,6 +82,7 @@
 
 # User Interface
 # --------------
+"ui.link" = { modifiers = ["underlined"] }
 "ui.background" = { fg = "text", bg = "base" }
 
 "ui.linenr" = { fg = "surface1" }
@@ -116,6 +130,8 @@
 "ui.cursorline.primary" = { bg = "cursorline" }
 
 "ui.highlight" = { bg = "surface1", modifiers = ["bold"] }
+# One surface below upstream LSP references, since surface1 is used for selections.
+"ui.highlight.symbol" = { bg = "surface0" }
 
 "ui.menu" = { fg = "overlay2", bg = "surface0" }
 "ui.menu.selected" = { fg = "text", bg = "surface1", modifiers = ["bold"] }

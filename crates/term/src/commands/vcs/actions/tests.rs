@@ -1,24 +1,10 @@
+use super::super::test_support::{git, key};
 use super::*;
 use crate::{
     application::TestApplication,
     ui::picker::test::{application, until},
 };
 
-fn git(root: &Path, args: &[&str]) {
-    let output = std::process::Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["-c", "commit.gpgsign=false"])
-        .args(args)
-        .env_remove("GIT_DIR")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
 fn repo() -> anyhow::Result<tempfile::TempDir> {
     let dir = tempfile::tempdir()?;
     git(dir.path(), &["init"]);
@@ -29,29 +15,6 @@ fn repo() -> anyhow::Result<tempfile::TempDir> {
     git(dir.path(), &["add", "."]);
     git(dir.path(), &["commit", "-m", "initial"]);
     Ok(dir)
-}
-
-fn key(
-    app: &mut TestApplication,
-    compositor: &mut compositor::Compositor,
-    jobs: &mut crate::job::Jobs,
-    key: &str,
-) {
-    let config = crate::config::Config::default();
-    let updates = tokio::sync::mpsc::unbounded_channel().0;
-    let mut cx = Context {
-        config: crate::config::Context {
-            current: &config,
-            updates: &updates,
-        },
-        editor: &mut app.editor,
-        interaction: &mut app.interaction,
-        jobs,
-        scroll: None,
-        image_picker: None,
-        is_cursor_owner: true,
-    };
-    assert!(compositor.handle_event(&Event::Key(key.parse().unwrap()), &mut cx));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -173,7 +136,8 @@ async fn completed_actions_refresh_the_stash_picker_without_watchers_and_preserv
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn stash_inspection_opens_native_review_without_changing_git_state() -> anyhow::Result<()> {
+async fn stash_inspection_opens_saved_version_and_review_without_changing_git_state(
+) -> anyhow::Result<()> {
     let dir = repo()?;
     let repo = GitRepository::discover(dir.path())?;
     std::fs::write(dir.path().join("file.txt"), "saved change\n")?;
@@ -192,9 +156,8 @@ async fn stash_inspection_opens_native_review_without_changing_git_state() -> an
     until(&mut picker, &mut app, |picker| picker.selection().is_some()).await?;
     compositor.push(Box::new(overlaid(picker)));
     key(&mut app, &mut compositor, &mut jobs, "ret");
-    let layer = compositor.pop().unwrap();
+    let layer: Box<dyn std::any::Any> = compositor.pop().unwrap();
     let mut files = layer
-        .as_boxed_any()
         .downcast::<ui::overlay::Overlay<Picker<StashFile, StashFiles>>>()
         .map_err(|_| anyhow::anyhow!("Expected stash files picker"))?;
     until(&mut files.content, &mut app, |picker| {
@@ -203,6 +166,19 @@ async fn stash_inspection_opens_native_review_without_changing_git_state() -> an
     .await?;
     compositor.push(files);
     key(&mut app, &mut compositor, &mut jobs, "ret");
+    let (_, doc) = view::current_ref!(app.editor);
+    assert!(doc.review().is_none() && doc.is_content_readonly());
+    assert_eq!(
+        doc.display_metadata().source_path,
+        Some(repo.root().join("file.txt").as_path())
+    );
+
+    let restored = compositor
+        .last_picker
+        .take()
+        .expect("restorable stash files");
+    compositor.push(restored);
+    key(&mut app, &mut compositor, &mut jobs, "A-o");
     assert!(view::current_ref!(app.editor).1.review().is_some());
     assert!(compositor
         .find::<ui::Popup<ui::change_review::ReviewView>>()

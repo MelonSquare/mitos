@@ -40,13 +40,13 @@
 use std::{
     collections::HashMap,
     fmt::Write,
-    fs,
+    fs, io,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 use globset::{Glob, GlobSet, GlobSetBuilder};
-use parking_lot::Mutex;
+use parking_lot::{Mutex, RwLock};
 use sha2::{Digest, Sha256};
 
 /// Checks whether a specific capability is trusted
@@ -150,15 +150,15 @@ pub struct ConfigMigration<'a> {
 #[derive(Clone)]
 pub struct WorkspaceTrust {
     inner: Arc<Mutex<HashMap<PathBuf, CacheEntry>>>,
-    config: Config,
+    config: Arc<RwLock<Config>>,
     store: PathBuf,
 }
 
 #[derive(Clone, Copy)]
 struct CacheEntry {
     status: TrustStatus,
-    /// Whether a supported workspace-local configuration file exists in the workspace at the time
-    /// of the first uncached query. Snapshotted to keep [`WorkspaceTrust::workspace_restricted`]
+    /// Whether a supported workspace-local configuration file or a Jujutsu repository exists in
+    /// the workspace at the time of the first uncached query. Snapshotted to keep [`WorkspaceTrust::workspace_restricted`]
     /// off the syscall path on repeat calls (statusline indicator runs per render).
     has_local_config: bool,
 }
@@ -167,7 +167,7 @@ impl WorkspaceTrust {
     pub fn new(config: Config, store: PathBuf) -> Self {
         Self {
             inner: Arc::new(Mutex::new(HashMap::new())),
-            config,
+            config: Arc::new(RwLock::new(config)),
             store,
         }
     }
@@ -185,13 +185,13 @@ impl WorkspaceTrust {
     }
 
     pub fn implicit_level(&self) -> ImplicitTrustLevel {
-        self.config.level
+        self.config.read().level
     }
 
     /// Whether the trust modal should be surfaced on `DocumentDidOpen`. When false the user is
     /// only informed via the statusline indicator and acts explicitly via `:workspace-trust`.
     pub fn prompts_enabled(&self) -> bool {
-        self.config.prompt
+        self.config.read().prompt
     }
 
     /// Replace the configuration in-place. Clears the trust cache so the next query re-reads from
@@ -202,7 +202,8 @@ impl WorkspaceTrust {
     /// Session-only decisions made via [`Self::deny_once`] are discarded as part of the cache
     /// clear; the editor-owned prompt history suppresses re-prompting across the reload.
     pub fn set_config(&mut self, config: Config) {
-        self.config = config;
+        let mut current = self.config.write();
+        *current = config;
         self.inner.lock().clear();
     }
 
@@ -230,6 +231,7 @@ impl WorkspaceTrust {
 
     /// Query trust for `workspace` from the perspective of a specific subsystem.
     pub fn query(&self, workspace: &Path, query: TrustQuery) -> TrustStatus {
+        let config = self.config.read();
         let raw = self.status(workspace);
 
         // Explicit excludes always win.
@@ -238,25 +240,20 @@ impl WorkspaceTrust {
         }
 
         // Implicit-trust shortcuts only apply once we've ruled out excludes.
-        if self.config.level == ImplicitTrustLevel::Insecure {
+        if config.level == ImplicitTrustLevel::Insecure {
             return TrustStatus::Trusted;
         }
         // A config-listed glob grants full implicit trust to the matching workspace.
-        if self.is_glob_trusted(workspace) {
+        if config.trusted_globs.is_match(workspace) {
             return TrustStatus::Trusted;
         }
-        if self.config.level == ImplicitTrustLevel::Servers
+        if config.level == ImplicitTrustLevel::Servers
             && matches!(query, TrustQuery::Lsp | TrustQuery::Dap)
         {
             return TrustStatus::Trusted;
         }
 
         demote_for_query(raw, query)
-    }
-
-    /// Whether `workspace` matches one of the configured trust globs. Empty glob set never matches.
-    fn is_glob_trusted(&self, workspace: &Path) -> bool {
-        !self.config.trusted_globs.is_empty() && self.config.trusted_globs.is_match(workspace)
     }
 
     /// Workspace-wide "is this workspace in restricted mode and would running `trust`
@@ -266,8 +263,10 @@ impl WorkspaceTrust {
     /// `Untrusted` branch's `has_local_config` snapshot is consistent with the status read). Cheap
     /// on the hot render path after the first query.
     pub fn workspace_restricted(&self, workspace: &Path) -> bool {
+        let config = self.config.read();
         // If the workspace is fully trusted there's no restrictions.
-        if self.config.level == ImplicitTrustLevel::Insecure || self.is_glob_trusted(workspace) {
+        if config.level == ImplicitTrustLevel::Insecure || config.trusted_globs.is_match(workspace)
+        {
             return false;
         }
         let entry = self.entry(workspace);
@@ -293,8 +292,8 @@ impl WorkspaceTrust {
             || !self.query(workspace, TrustQuery::Dap).is_trusted()
     }
 
-    /// Mark `workspace` trusted. Snapshots the current `.mitos/` hash.
-    pub fn trust(&self, workspace: &Path) {
+    /// Persist trust with the current `.mitos/` hash before updating the cache.
+    pub fn trust(&self, workspace: &Path) -> io::Result<()> {
         let hash = compute_workspace_hash(workspace);
         let has_local_config = has_local_config(workspace);
         write_entry(
@@ -304,7 +303,7 @@ impl WorkspaceTrust {
                 hash,
                 excluded: false,
             },
-        );
+        )?;
         self.inner.lock().insert(
             workspace.to_path_buf(),
             CacheEntry {
@@ -312,6 +311,7 @@ impl WorkspaceTrust {
                 has_local_config,
             },
         );
+        Ok(())
     }
 
     /// Preserve an existing grant only when known configuration rewrites and
@@ -372,7 +372,8 @@ impl WorkspaceTrust {
             hash: Some(format!("sha256:{}", hex_encode(&current.finalize()))),
             excluded: false,
         };
-        if !write_entry(&self.store, workspace, &entry) {
+        if let Err(err) = write_entry(&self.store, workspace, &entry) {
+            log::error!("{err}");
             return false;
         }
         self.inner.lock().remove(workspace);
@@ -385,13 +386,14 @@ impl WorkspaceTrust {
     }
 
     /// Revoke any persisted trust grant or exclusion for `workspace`.
-    pub fn untrust(&self, workspace: &Path) {
-        remove_entry(&self.store, workspace);
+    pub fn untrust(&self, workspace: &Path) -> io::Result<()> {
+        remove_entry(&self.store, workspace)?;
         self.inner.lock().remove(workspace);
+        Ok(())
     }
 
-    /// Mark `workspace` excluded — never prompts again.
-    pub fn exclude(&self, workspace: &Path) {
+    /// Persist an exclusion before updating the cache — never prompts again.
+    pub fn exclude(&self, workspace: &Path) -> io::Result<()> {
         let has_local_config = has_local_config(workspace);
         write_entry(
             &self.store,
@@ -400,7 +402,7 @@ impl WorkspaceTrust {
                 hash: None,
                 excluded: true,
             },
-        );
+        )?;
         self.inner.lock().insert(
             workspace.to_path_buf(),
             CacheEntry {
@@ -408,6 +410,7 @@ impl WorkspaceTrust {
                 has_local_config,
             },
         );
+        Ok(())
     }
 
     /// Cache an untrusted decision for the current session.
@@ -429,6 +432,8 @@ fn has_local_config(workspace: &Path) -> bool {
         || workspace.join(".mitos").join("snippets.toml").exists()
         || std::fs::symlink_metadata(workspace.join(".mitos/snippets"))
             .is_ok_and(|metadata| metadata.is_dir())
+        // Jujutsu has no reduced-trust mode: the repository is not read at all until trusted.
+        || workspace.join(".jj").is_dir()
 }
 
 fn demote_for_query(status: TrustStatus, query: TrustQuery) -> TrustStatus {
@@ -476,7 +481,7 @@ fn entry_path(store: &Path, workspace: &Path) -> PathBuf {
 fn path_filename(workspace: &Path) -> String {
     let mut hasher = Sha256::new();
     // `Path` is OsStr; encode lossy-but-deterministically. Two workspaces whose normalized paths
-    // differ only in non-UTF-8 bytes will collide here, but find_workspace() returns paths derived
+    // differ only in non-UTF-8 bytes will collide here, but workspace resolution returns paths derived
     // from CWD walking and that's already lossy on the FS side — accepting parity.
     hasher.update(workspace.as_os_str().to_string_lossy().as_bytes());
     let digest = hasher.finalize();
@@ -537,12 +542,16 @@ fn read_entry(store: &Path, workspace: &Path) -> Option<DiskEntry> {
     Some(DiskEntry { hash, excluded })
 }
 
-fn write_entry(store: &Path, workspace: &Path, entry: &DiskEntry) -> bool {
-    let dir = store;
-    if let Err(err) = fs::create_dir_all(dir) {
-        log::error!("Couldn't create workspace trust dir {dir:?}: {err:?}");
-        return false;
-    }
+fn write_entry(store: &Path, workspace: &Path, entry: &DiskEntry) -> io::Result<()> {
+    fs::create_dir_all(store).map_err(|err| {
+        io::Error::new(
+            err.kind(),
+            format!(
+                "could not create workspace trust directory {}: {err}",
+                store.display()
+            ),
+        )
+    })?;
     let path = entry_path(store, workspace);
 
     let mut contents = String::new();
@@ -552,19 +561,29 @@ fn write_entry(store: &Path, workspace: &Path, entry: &DiskEntry) -> bool {
     }
     let _ = writeln!(contents, "excluded = {}", entry.excluded);
 
-    if let Err(err) = fs::write(&path, contents) {
-        log::error!("Error writing workspace trust file {path:?}: {err:?}");
-        return false;
-    }
-    true
+    fs::write(&path, contents).map_err(|err| {
+        io::Error::new(
+            err.kind(),
+            format!(
+                "could not write workspace trust file {}: {err}",
+                path.display()
+            ),
+        )
+    })
 }
 
-fn remove_entry(store: &Path, workspace: &Path) {
+fn remove_entry(store: &Path, workspace: &Path) -> io::Result<()> {
     let path = entry_path(store, workspace);
     match fs::remove_file(&path) {
-        Ok(()) => {}
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-        Err(err) => log::error!("Error removing workspace trust file {path:?}: {err:?}"),
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(io::Error::new(
+            err.kind(),
+            format!(
+                "could not remove workspace trust file {}: {err}",
+                path.display()
+            ),
+        )),
     }
 }
 
@@ -657,14 +676,77 @@ mod test {
         let first_store = directory.path().join("first");
         let second_store = directory.path().join("second");
         let first = WorkspaceTrust::new(Config::default(), first_store.clone());
-        first.trust(&workspace);
+        first.trust(&workspace).unwrap();
         let restored = WorkspaceTrust::new(Config::default(), first_store);
         let independent = WorkspaceTrust::new(Config::default(), second_store);
         assert_eq!(restored.status(&workspace), TrustStatus::Trusted);
         assert_eq!(independent.status(&workspace), TrustStatus::Untrusted);
-        restored.exclude(&workspace);
+        restored.exclude(&workspace).unwrap();
         assert_eq!(restored.status(&workspace), TrustStatus::Excluded);
         assert_eq!(independent.status(&workspace), TrustStatus::Untrusted);
+        let restarted = WorkspaceTrust::new(Config::default(), restored.store.clone());
+        assert_eq!(restarted.status(&workspace), TrustStatus::Excluded);
+        restored.deny_once(&workspace);
+        assert_eq!(restored.status(&workspace), TrustStatus::Untrusted);
+        assert_eq!(restarted.status(&workspace), TrustStatus::Excluded);
+        restored.untrust(&workspace).unwrap();
+        restored.untrust(&workspace).unwrap(); // Already absent is a successful revocation.
+        restarted.invalidate(&workspace);
+        assert_eq!(restarted.status(&workspace), TrustStatus::Untrusted);
+    }
+
+    #[test]
+    fn failed_trust_preserves_the_cached_decision() {
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = directory.path().join("project");
+        let store = directory.path().join("trust-store");
+        fs::write(&store, "not a directory").unwrap();
+        let trust = WorkspaceTrust::new(Config::default(), store);
+        trust.deny_once(&workspace);
+        let error = trust.trust(&workspace).unwrap_err();
+        assert!(error.to_string().contains("workspace trust directory"));
+        assert_eq!(trust.status(&workspace), TrustStatus::Untrusted);
+    }
+
+    #[test]
+    fn failed_exclusion_preserves_the_cached_decision() {
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = directory.path().join("project");
+        let store = directory.path().join("trust-store");
+        let trust = WorkspaceTrust::new(Config::default(), store.clone());
+        trust.trust(&workspace).unwrap();
+        let entry = entry_path(&store, &workspace);
+        fs::remove_file(&entry).unwrap();
+        fs::create_dir(&entry).unwrap();
+        let error = trust.exclude(&workspace).unwrap_err();
+        assert!(error.to_string().contains(&entry.display().to_string()));
+        assert_eq!(trust.status(&workspace), TrustStatus::Trusted);
+    }
+
+    #[test]
+    fn failed_revocation_preserves_the_cached_decision() {
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = directory.path().join("project");
+        let store = directory.path().join("trust-store");
+        let trust = WorkspaceTrust::new(Config::default(), store.clone());
+        trust.trust(&workspace).unwrap();
+        let entry = entry_path(&store, &workspace);
+        fs::remove_file(&entry).unwrap();
+        fs::create_dir(&entry).unwrap();
+        let error = trust.untrust(&workspace).unwrap_err();
+        assert!(error.to_string().contains(&entry.display().to_string()));
+        assert_eq!(trust.status(&workspace), TrustStatus::Trusted);
+    }
+
+    #[test]
+    fn untrusted_jujutsu_workspaces_are_restricted() {
+        let directory = tempfile::tempdir().unwrap();
+        let workspace = directory.path().join("project");
+        fs::create_dir_all(workspace.join(".jj")).unwrap();
+        let trust = WorkspaceTrust::new(Config::default(), directory.path().join("store"));
+        assert!(trust.workspace_restricted(&workspace));
+        trust.trust(&workspace).unwrap();
+        assert!(!trust.workspace_restricted(&workspace));
     }
 
     #[test]
@@ -717,11 +799,11 @@ mod test {
         // Untrusted + .mitos/config.toml exists → indicator should show.
         write_file(&workspace.join(".mitos").join("config.toml"), "a = 1");
         // Bust the cache so the new file is picked up.
-        trust.untrust(workspace);
+        trust.untrust(workspace).unwrap();
         assert!(trust.workspace_restricted(workspace));
 
         // After explicit trust, indicator hides.
-        trust.trust(workspace);
+        trust.trust(workspace).unwrap();
         assert!(!trust.workspace_restricted(workspace));
 
         // After mutation (and revoking the cached entry to simulate fresh load), workspace becomes
@@ -743,7 +825,7 @@ mod test {
         write_file(&workspace.join(".mitos").join("config.toml"), "a = 1");
 
         let mut trust = WorkspaceTrust::new(Config::default(), dir.path().join("trust-store"));
-        trust.trust(workspace);
+        trust.trust(workspace).unwrap();
         assert_eq!(trust.status(workspace), TrustStatus::Trusted);
 
         // External mutation while mitos is running.
@@ -822,7 +904,7 @@ mod test {
 
         // Seed an excluded entry via a level=None trust state.
         let bootstrap = WorkspaceTrust::new(Config::default(), dir.path().join("trust-store"));
-        bootstrap.exclude(workspace);
+        bootstrap.exclude(workspace).unwrap();
 
         // Fresh state (cold cache) under level=Insecure.
         let trust = WorkspaceTrust::new(
@@ -877,7 +959,7 @@ mod test {
         );
 
         // Explicit excludes beat a matching glob.
-        trust.exclude(&trusted);
+        trust.exclude(&trusted).unwrap();
         assert_eq!(
             trust.query(&trusted, TrustQuery::LocalConfig),
             TrustStatus::Excluded
@@ -899,7 +981,7 @@ mod test {
         write_file(&workspace.join(".mitos").join("config.toml"), "a = 1");
 
         let trust = WorkspaceTrust::new(Config::default(), dir.path().join("trust-store"));
-        trust.trust(workspace);
+        trust.trust(workspace).unwrap();
         assert!(!trust.workspace_restricted(workspace));
         assert_eq!(trust.status(workspace), TrustStatus::Trusted);
 

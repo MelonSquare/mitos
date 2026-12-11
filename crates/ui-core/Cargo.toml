@@ -10,9 +10,14 @@ categories.workspace = true
 repository.workspace = true
 homepage.workspace = true
 
+[features]
+json-schema = ["dep:schemars"]
+
 [dependencies]
+schemars = { workspace = true, optional = true }
 anyhow.workspace = true
 bitflags.workspace = true
+indexmap.workspace = true
 ratatui-core.workspace = true
 serde.workspace = true
 unicode-segmentation.workspace = true

@@ -14,7 +14,12 @@ use anyhow::bail;
 use editor_config::ImplicitTrustLevelConfig;
 use editor_core::{test, Selection, Transaction};
 use tempfile::NamedTempFile;
-use term::{application::TestApplication, args::Args, config::Config, keymap::merge_keys};
+use term::{
+    application::TestApplication,
+    args::{Args, FileSelection},
+    config::Config,
+    keymap::merge_keys,
+};
 use tokio_stream::wrappers::UnboundedReceiverStream;
 use ui_core::input::parse_macro;
 use view::{current_ref, doc, Editor};
@@ -24,6 +29,15 @@ use workspace::trust::WorkspaceTrust;
 use crossterm::event::Event;
 #[cfg(not(windows))]
 use termina::event::Event;
+
+pub fn screen(app: &TestApplication) -> String {
+    app.terminal_backend()
+        .buffer()
+        .content()
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect()
+}
 
 /// Specify how to set up the input text with line feeds
 #[derive(Clone, Debug, Default)]
@@ -398,9 +412,10 @@ impl AppBuilder {
         path: P,
         pos: Option<editor_core::Position>,
     ) -> Self {
-        self.args
-            .files
-            .insert(path.into(), vec![pos.unwrap_or_default()]);
+        self.args.files.insert(
+            path.into(),
+            vec![FileSelection::Point(pos.unwrap_or_default())],
+        );
 
         self
     }
@@ -547,4 +562,25 @@ pub async fn finish_debugger(
     .await?;
     assert!(app.close().await.is_empty());
     Ok(())
+}
+
+/// Build the compositor context shared by component integration fixtures.
+pub(crate) fn component_context<'a>(
+    app: &'a mut term::application::TestApplication,
+    config: &'a term::config::Config,
+    updates: &'a tokio::sync::mpsc::UnboundedSender<term::config::ConfigEvent>,
+    jobs: &'a mut term::job::Jobs,
+) -> term::compositor::Context<'a> {
+    term::compositor::Context {
+        config: term::config::Context {
+            current: config,
+            updates,
+        },
+        editor: &mut app.editor,
+        interaction: &mut app.interaction,
+        jobs,
+        scroll: None,
+        image_picker: None,
+        is_cursor_owner: false,
+    }
 }

@@ -94,7 +94,7 @@ impl CommitReviewPreview {
                         .iter()
                         .map(|line| line.text.len())
                         .sum::<usize>();
-                    rows += review.lines.len() + 4 + usize::from(review.fallback.is_some());
+                    rows += review.lines.len() + 4;
                     // Bound the combined patch as well as each individual file.
                     if bytes > vcs::MAX_REVIEW_BYTES || rows > 20_000 {
                         reviews.push((
@@ -159,12 +159,6 @@ impl CommitReviewPreview {
                     super::literal(&format!("+++ {after}")),
                     heading,
                 ));
-                if let Some(reason) = review.fallback {
-                    lines.push(Line::styled(
-                        reason.to_string(),
-                        theme.get("ui.text.inactive"),
-                    ));
-                }
                 for line in &review.lines {
                     let (prefix, style) = match line.kind {
                         ReviewLineKind::Added => ("+", theme.get("diff.plus")),
@@ -193,7 +187,7 @@ impl CommitReviewPreview {
     }
 }
 
-impl PickerPreview<CommitEntry> for CommitReviewPreview {
+impl PickerPreview<Arc<CommitEntry>> for CommitReviewPreview {
     fn cancel(&mut self) {
         self.task.cancel();
         self.details = None;
@@ -210,7 +204,7 @@ impl PickerPreview<CommitEntry> for CommitReviewPreview {
         self.opened
     }
 
-    fn update(&mut self, item: Option<&CommitEntry>, _area: Rect, cx: &mut Context) {
+    fn update(&mut self, item: Option<&Arc<CommitEntry>>, _area: Rect, cx: &mut Context) {
         let Some(commit) = item else {
             self.cancel();
             return;
@@ -279,7 +273,7 @@ impl PickerPreview<CommitEntry> for CommitReviewPreview {
 
     fn render(
         &mut self,
-        item: Option<&CommitEntry>,
+        item: Option<&Arc<CommitEntry>>,
         area: Rect,
         surface: &mut Buffer,
         cx: &mut DrawContext,
@@ -317,7 +311,7 @@ impl PickerPreview<CommitEntry> for CommitReviewPreview {
 
     fn action(
         &mut self,
-        item: Option<&CommitEntry>,
+        item: Option<&Arc<CommitEntry>>,
         action: PreviewAction,
         cx: &mut Context,
     ) -> EventResult {
@@ -368,7 +362,7 @@ mod tests {
 
     fn frame(
         preview: &mut CommitReviewPreview,
-        commit: Option<&CommitEntry>,
+        commit: Option<&Arc<CommitEntry>>,
         app: &mut TestApplication,
         action: Option<PreviewAction>,
     ) -> String {
@@ -377,7 +371,7 @@ mod tests {
 
     fn frame_in(
         preview: &mut CommitReviewPreview,
-        commit: Option<&CommitEntry>,
+        commit: Option<&Arc<CommitEntry>>,
         app: &mut TestApplication,
         action: Option<PreviewAction>,
         area: Rect,
@@ -408,7 +402,7 @@ mod tests {
 
     async fn until_text(
         preview: &mut CommitReviewPreview,
-        commit: &CommitEntry,
+        commit: &Arc<CommitEntry>,
         app: &mut TestApplication,
         needle: &str,
     ) -> anyhow::Result<String> {

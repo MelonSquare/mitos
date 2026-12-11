@@ -13,6 +13,7 @@ members = [
   "crates/term",
   "crates/tui",
   "crates/lsp",
+  "crates/lsp-types",
   "crates/event",
   "crates/dap-types",
   "crates/dap",
@@ -26,7 +27,6 @@ members = [
   "crates/fuzzy",
   "crates/file-watch",
   "crates/text-diff",
-  "crates/syntax-diff",
   "crates/text-io",
   "crates/workspace",
   "crates/theme",
@@ -37,6 +37,7 @@ members = [
   "crates/parsec",
   "crates/snippets",
   "crates/spelling",
+  "crates/strcase",
   "crates/stdx",
   "xtask",
 ]
@@ -85,13 +86,13 @@ syntax-symbols = { path = "crates/syntax-symbols" }
 fuzzy = { path = "crates/fuzzy" }
 file-watch = { path = "crates/file-watch" }
 text-diff = { path = "crates/text-diff" }
-syntax-diff = { path = "crates/syntax-diff" }
 text-io = { path = "crates/text-io" }
 lsp = { path = "crates/lsp" }
-lsp-types = { version = "0.97", features = ["proposed"] }
+lsp-types = { path = "crates/lsp-types" }
 parsec = { path = "crates/parsec" }
 snippets = { path = "crates/snippets" }
 spelling = { path = "crates/spelling" }
+strcase = { path = "crates/strcase" }
 stdx = { path = "crates/stdx" }
 term = { path = "crates/term" }
 tui = { path = "crates/tui", default-features = false }
@@ -107,7 +108,7 @@ editor-config = { path = "crates/editor-config" }
 
 # Runtime and diagnostics
 anyhow = "1"
-jiff = { version = "0.2.27", default-features = false, features = ["std"] }
+jiff = { version = "1.0.2", default-features = false, features = ["std"] }
 log = "0.4"
 thiserror = "2.0"
 
@@ -128,14 +129,15 @@ hashbrown = "0.17"
 indexmap = "2.14"
 slotmap = "1.1.1"
 smallvec = { version = "1.15", features = ["union"] }
-smartstring = "1.0.1"
+smartstring = "2.0.0"
 
 # Text and Unicode
 chardetng = "1.0"
 encoding_rs = "0.8"
 memchr = "2.8"
 ropey = { version = "2.0.0-beta.1", default-features = false, features = ["simd", "metric_chars", "metric_utf16", "metric_lines_lf"] }
-textwrap = "0.16.2"
+# Reflow uses AsciiSpace; keep Unicode widths and optimal wrapping without ICU segmentation.
+textwrap = { version = "0.16.4", default-features = false, features = ["std", "unicode-width", "smawk"] }
 unicode-general-category = "1.1"
 unicode-segmentation = "1.13"
 unicode-width = "=0.2.3"
@@ -148,7 +150,8 @@ grep-matcher = "0.1"
 grep-regex = "0.1"
 grep-searcher = "0.1"
 ignore = "0.4"
-imara-diff = "0.2.0"
+# Share the diff implementation already used by gix, without its patch formatter.
+gix-imara-diff = { version = "0.3.3", default-features = false }
 nucleo = "0.5.0"
 nucleo-matcher = "0.3.1"
 percent-encoding = "2.3"
@@ -160,8 +163,10 @@ regex-cursor = { git = "https://github.com/mitos-editor/regex-cursor", rev = "4d
 tree-house = { git = "https://github.com/mitos-editor/tree-house", rev = "f1d7c411808a0f45b9bbb60c8033ac0b64c0d290", default-features = false }
 
 # Serialization and configuration
+base64 = "0.22.1"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = "1.0.150"
+schemars = "1.2.3"
 sonic-rs = "0.5"
 toml = "1.1"
 toml_edit = "0.25"
@@ -171,7 +176,7 @@ clipboard-win = "5.4"
 crossterm = "0.29"
 ratatui = { version = "0.30.2", default-features = false, features = ["layout-cache", "std", "underline-color", "unstable-rendered-line-info"] }
 ratatui-core = { version = "0.1.2", default-features = false, features = ["std", "underline-color"] }
-ratatui-image = { version = "11.0.6", default-features = false, features = ["tokio"] }
+ratatui-image = { version = "12.0.0", default-features = false, features = ["tokio"] }
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 termina = "0.4"
 termini = "1"
@@ -189,25 +194,23 @@ signal-hook-tokio = "0.4"
 uuid = { version = "1.18.1", features = ["v4"] }
 tempfile = "3.27.0"
 which = "8.0"
-windows-sys = "0.61"
+windows-sys = "0.101"
 
 # Version control
-gix = { version = "0.90.0", default-features = false }
+gix = { version = "0.91.0", default-features = false }
 
 # Grammar build tooling
 cc = "1.7"
 sha2 = "0.11"
-threadpool = "1.0"
 
 # Tests and benchmarks
-criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 indoc = "2.0.6"
 vt100 = "0.18"
 quickcheck = { version = "1", default-features = false }
 same-file = "1.0.1"
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 authors = ["Matouš Dzivjak <matousdzivjak@gmail.com>"]
 categories = ["editor"]

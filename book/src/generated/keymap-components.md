@@ -13,16 +13,16 @@
 | `` <end> `` | `` move_end `` |
 | `` <home> `` | `` move_start `` |
 | `` <up> ``, `` <C-p> ``, `` <S-tab> `` | `` move_up `` |
+| `` <A-a> `` | `` open_all `` |
 | `` <A-o> `` | `` open_preview `` |
 | `` <C-d> ``, `` <pagedown> `` | `` page_down `` |
 | `` <C-u> ``, `` <pageup> `` | `` page_up `` |
 | `` <C-q> `` | `` populate_quicklist `` |
-| `` <A-right> `` | `` preview_next `` |
-| `` <A-left> `` | `` preview_previous `` |
 | `` <A-j> ``, `` <A-down> `` | `` preview_scroll_down `` |
 | `` <A-k> ``, `` <A-up> `` | `` preview_scroll_up `` |
 | `` <C-ret> ``, `` <Meta-ret> `` | `` replace_all `` |
 | `` <A-c> `` | `` toggle_case_sensitive `` |
+| `` <C-l> `` | `` toggle_loading `` |
 | `` <C-t> `` | `` toggle_preview `` |
 | `` <A-r> `` | `` toggle_replacement `` |
 
@@ -39,16 +39,16 @@
 | `` <end> `` | `` move_end `` |
 | `` <home> `` | `` move_start `` |
 | `` <up> ``, `` <C-p> ``, `` <S-tab> `` | `` move_up `` |
+| `` <A-a> `` | `` open_all `` |
 | `` <A-o> `` | `` open_preview `` |
 | `` <C-d> ``, `` <pagedown> `` | `` page_down `` |
 | `` <C-u> ``, `` <pageup> `` | `` page_up `` |
 | `` <C-q> `` | `` populate_quicklist `` |
-| `` <A-right> `` | `` preview_next `` |
-| `` <A-left> `` | `` preview_previous `` |
 | `` <A-j> ``, `` <A-down> `` | `` preview_scroll_down `` |
 | `` <A-k> ``, `` <A-up> `` | `` preview_scroll_up `` |
 | `` <C-ret> ``, `` <Meta-ret> `` | `` replace_all `` |
 | `` <A-c> `` | `` toggle_case_sensitive `` |
+| `` <C-l> `` | `` toggle_loading `` |
 | `` <C-t> `` | `` toggle_preview `` |
 | `` <A-r> `` | `` toggle_replacement `` |
 
@@ -65,17 +65,17 @@
 | `` <end> `` | `` move_end `` |
 | `` <home> `` | `` move_start `` |
 | `` <up> ``, `` <C-p> ``, `` <S-tab> `` | `` move_up `` |
+| `` <A-a> `` | `` open_all `` |
 | `` <A-o> `` | `` open_preview `` |
 | `` <C-d> ``, `` <pagedown> `` | `` page_down `` |
 | `` <C-u> ``, `` <pageup> `` | `` page_up `` |
 | `` <C-q> `` | `` populate_quicklist `` |
-| `` <A-right> `` | `` preview_next `` |
-| `` <A-left> `` | `` preview_previous `` |
 | `` <A-j> ``, `` <A-down> `` | `` preview_scroll_down `` |
 | `` <A-k> ``, `` <A-up> `` | `` preview_scroll_up `` |
 | `` <C-x> `` | `` remove_entry `` |
 | `` <C-ret> ``, `` <Meta-ret> `` | `` replace_all `` |
 | `` <A-c> `` | `` toggle_case_sensitive `` |
+| `` <C-l> `` | `` toggle_loading `` |
 | `` <C-t> `` | `` toggle_preview `` |
 | `` <A-r> `` | `` toggle_replacement `` |
 
@@ -93,12 +93,13 @@
 | `` <end> `` | `` move_end `` |
 | `` <home> `` | `` move_start `` |
 | `` <up> ``, `` <C-p> ``, `` <S-tab> `` | `` move_up `` |
+| `` <A-A> `` | `` open_all `` |
 | `` <A-o> `` | `` open_preview `` |
 | `` <C-d> ``, `` <pagedown> `` | `` page_down `` |
 | `` <C-u> ``, `` <pageup> `` | `` page_up `` |
 | `` <C-q> `` | `` populate_quicklist `` |
-| `` <A-n> ``, `` <A-right> `` | `` preview_next `` |
-| `` <A-p> ``, `` <A-left> `` | `` preview_previous `` |
+| `` <A-n> `` | `` preview_next `` |
+| `` <A-p> `` | `` preview_previous `` |
 | `` <A-j> ``, `` <A-down> `` | `` preview_scroll_down `` |
 | `` <A-k> ``, `` <A-up> `` | `` preview_scroll_up `` |
 | `` <C-ret> ``, `` <Meta-ret> `` | `` replace_all `` |
@@ -106,6 +107,7 @@
 | `` <A-z> `` | `` stash `` |
 | `` <A-l> `` | `` stashes `` |
 | `` <A-c> `` | `` toggle_case_sensitive `` |
+| `` <C-l> `` | `` toggle_loading `` |
 | `` <C-t> `` | `` toggle_preview `` |
 | `` <A-r> `` | `` toggle_replacement `` |
 | `` <A-u> `` | `` unstage `` |
@@ -125,12 +127,11 @@
 | `` <end> `` | `` move_end `` |
 | `` <home> `` | `` move_start `` |
 | `` <up> ``, `` <C-p> ``, `` <S-tab> `` | `` move_up `` |
+| `` <A-a> `` | `` open_all `` |
 | `` <A-o> `` | `` open_preview `` |
 | `` <C-d> ``, `` <pagedown> `` | `` page_down `` |
 | `` <C-u> ``, `` <pageup> `` | `` page_up `` |
 | `` <C-q> `` | `` populate_quicklist `` |
-| `` <A-right> `` | `` preview_next `` |
-| `` <A-left> `` | `` preview_previous `` |
 | `` <A-j> ``, `` <A-down> `` | `` preview_scroll_down `` |
 | `` <A-k> ``, `` <A-up> `` | `` preview_scroll_up `` |
 | `` <C-ret> ``, `` <Meta-ret> `` | `` replace_all `` |
@@ -148,16 +149,16 @@
 | `` <C-v> `` | `` accept_vertical_split `` |
 | `` <C-c> ``, `` <esc> `` | `` cancel `` |
 | `` <A-n> `` | `` create_worktree `` |
+| `` <A-l> `` | `` lock_worktree `` |
 | `` <C-n> ``, `` <tab> ``, `` <down> `` | `` move_down `` |
 | `` <end> `` | `` move_end `` |
 | `` <home> `` | `` move_start `` |
 | `` <up> ``, `` <C-p> ``, `` <S-tab> `` | `` move_up `` |
+| `` <A-a> `` | `` open_all `` |
 | `` <A-o> `` | `` open_preview `` |
 | `` <C-d> ``, `` <pagedown> `` | `` page_down `` |
 | `` <C-u> ``, `` <pageup> `` | `` page_up `` |
 | `` <C-q> `` | `` populate_quicklist `` |
-| `` <A-right> `` | `` preview_next `` |
-| `` <A-left> `` | `` preview_previous `` |
 | `` <A-j> ``, `` <A-down> `` | `` preview_scroll_down `` |
 | `` <A-k> ``, `` <A-up> `` | `` preview_scroll_up `` |
 | `` <A-d> `` | `` remove_worktree `` |
@@ -165,6 +166,7 @@
 | `` <A-c> `` | `` toggle_case_sensitive `` |
 | `` <C-t> `` | `` toggle_preview `` |
 | `` <A-r> `` | `` toggle_replacement `` |
+| `` <A-u> `` | `` unlock_worktree `` |
 
 ## Stash picker
 
@@ -186,12 +188,11 @@
 | `` <C-d> ``, `` <pagedown> `` | `` page_down `` |
 | `` <C-u> ``, `` <pageup> `` | `` page_up `` |
 | `` <C-q> `` | `` populate_quicklist `` |
-| `` <A-right> `` | `` preview_next `` |
-| `` <A-left> `` | `` preview_previous `` |
 | `` <A-j> ``, `` <A-down> `` | `` preview_scroll_down `` |
 | `` <A-k> ``, `` <A-up> `` | `` preview_scroll_up `` |
 | `` <C-ret> ``, `` <Meta-ret> `` | `` replace_all `` |
 | `` <A-c> `` | `` toggle_case_sensitive `` |
+| `` <C-l> `` | `` toggle_loading `` |
 | `` <C-t> `` | `` toggle_preview `` |
 | `` <A-r> `` | `` toggle_replacement `` |
 
@@ -214,12 +215,11 @@
 | `` <C-d> ``, `` <pagedown> `` | `` page_down `` |
 | `` <C-u> ``, `` <pageup> `` | `` page_up `` |
 | `` <C-q> `` | `` populate_quicklist `` |
-| `` <A-right> `` | `` preview_next `` |
-| `` <A-left> `` | `` preview_previous `` |
 | `` <A-j> ``, `` <A-down> `` | `` preview_scroll_down `` |
 | `` <A-k> ``, `` <A-up> `` | `` preview_scroll_up `` |
 | `` <C-ret> ``, `` <Meta-ret> `` | `` replace_all `` |
 | `` <A-c> `` | `` toggle_case_sensitive `` |
+| `` <C-l> `` | `` toggle_loading `` |
 | `` <C-t> `` | `` toggle_preview `` |
 | `` <A-r> `` | `` toggle_replacement `` |
 
@@ -240,15 +240,15 @@
 | `` <A-m> `` | `` move_path `` |
 | `` <home> `` | `` move_start `` |
 | `` <up> ``, `` <C-p> ``, `` <S-tab> `` | `` move_up `` |
+| `` <A-a> `` | `` open_all `` |
 | `` <A-o> `` | `` open_preview `` |
 | `` <C-d> ``, `` <pagedown> `` | `` page_down `` |
 | `` <C-u> ``, `` <pageup> `` | `` page_up `` |
 | `` <C-q> `` | `` populate_quicklist `` |
-| `` <A-right> `` | `` preview_next `` |
-| `` <A-left> `` | `` preview_previous `` |
 | `` <A-j> ``, `` <A-down> `` | `` preview_scroll_down `` |
 | `` <A-k> ``, `` <A-up> `` | `` preview_scroll_up `` |
 | `` <C-ret> ``, `` <Meta-ret> `` | `` replace_all `` |
+| `` <C-l> `` | `` toggle_loading `` |
 | `` <C-t> `` | `` toggle_preview `` |
 | `` <A-r> `` | `` toggle_replacement `` |
 | `` <A-y> `` | `` yank_path `` |
@@ -267,23 +267,28 @@
 | `` <A-d> `` | `` delete_path `` |
 | `` / `` | `` filter `` |
 | `` <C-e> ``, `` <C-w>l ``, `` <C-w><C-l> ``, `` <C-w><right> `` | `` focus_editor `` |
+| `` zC `` | `` fold_all `` |
+| `` zc `` | `` fold_close `` |
+| `` zo `` | `` fold_open `` |
+| `` za `` | `` fold_toggle `` |
 | `` q ``, `` <C-w>b ``, `` <C-w>q ``, `` <C-w><C-q> `` | `` hide `` |
 | `` j ``, `` <C-n> ``, `` <tab> ``, `` <down> `` | `` move_down `` |
-| `` <end> `` | `` move_end `` |
+| `` ge ``, `` <end> `` | `` move_end `` |
 | `` <A-m> `` | `` move_path `` |
-| `` <home> `` | `` move_start `` |
+| `` gg ``, `` <home> `` | `` move_start `` |
 | `` k ``, `` <up> ``, `` <C-p> ``, `` <S-tab> `` | `` move_up `` |
 | `` <C-w>w ``, `` <C-w><C-w> `` | `` next_view `` |
+| `` <A-a> `` | `` open_all `` |
 | `` <A-o> `` | `` open_preview `` |
 | `` <C-d> ``, `` <pagedown> `` | `` page_down `` |
 | `` <C-u> ``, `` <pageup> `` | `` page_up `` |
 | `` <C-q> `` | `` populate_quicklist `` |
-| `` <A-right> `` | `` preview_next `` |
-| `` <A-left> `` | `` preview_previous `` |
 | `` <A-j> ``, `` <A-down> `` | `` preview_scroll_down `` |
 | `` <A-k> ``, `` <A-up> `` | `` preview_scroll_up `` |
 | `` <C-w>W `` | `` previous_view `` |
 | `` <C-ret> ``, `` <Meta-ret> `` | `` replace_all `` |
+| `` <C-w>r `` | `` resize `` |
+| `` <C-l> `` | `` toggle_loading `` |
 | `` <C-t> `` | `` toggle_preview `` |
 | `` <A-r> `` | `` toggle_replacement `` |
 | `` <A-y> `` | `` yank_path `` |
@@ -306,15 +311,15 @@
 | `` <A-m> `` | `` move_path `` |
 | `` <home> `` | `` move_start `` |
 | `` <up> ``, `` <C-p> ``, `` <S-tab> `` | `` move_up `` |
+| `` <A-a> `` | `` open_all `` |
 | `` <A-o> `` | `` open_preview `` |
 | `` <C-d> ``, `` <pagedown> `` | `` page_down `` |
 | `` <C-u> ``, `` <pageup> `` | `` page_up `` |
 | `` <C-q> `` | `` populate_quicklist `` |
-| `` <A-right> `` | `` preview_next `` |
-| `` <A-left> `` | `` preview_previous `` |
 | `` <A-j> ``, `` <A-down> `` | `` preview_scroll_down `` |
 | `` <A-k> ``, `` <A-up> `` | `` preview_scroll_up `` |
 | `` <C-ret> ``, `` <Meta-ret> `` | `` replace_all `` |
+| `` <C-l> `` | `` toggle_loading `` |
 | `` <C-t> `` | `` toggle_preview `` |
 | `` <A-r> `` | `` toggle_replacement `` |
 | `` <A-y> `` | `` yank_path `` |
@@ -330,7 +335,7 @@
 | `` <C-h> ``, `` <backspace> ``, `` <S-backspace> `` | `` delete_backward `` |
 | `` <C-d> ``, `` <del> `` | `` delete_forward `` |
 | `` <C-k> `` | `` delete_to_end `` |
-| `` <C-u> `` | `` delete_to_start `` |
+| `` <C-u> ``, `` <Meta-backspace> `` | `` delete_to_start `` |
 | `` <C-w> ``, `` <A-backspace> ``, `` <C-backspace> `` | `` delete_word_backward `` |
 | `` <A-d> ``, `` <A-del> ``, `` <C-del> `` | `` delete_word_forward `` |
 | `` <C-q> `` | `` exit_selection `` |
@@ -338,12 +343,14 @@
 | `` <up> ``, `` <C-p> `` | `` history_previous `` |
 | `` <C-r> `` | `` insert_register `` |
 | `` <C-s> `` | `` insert_word `` |
-| `` <C-e> ``, `` <end> `` | `` move_end `` |
+| `` <C-e> ``, `` <end> ``, `` <C-end> ``, `` <Meta-right> `` | `` move_end `` |
 | `` <C-b> ``, `` <left> `` | `` move_left `` |
 | `` <C-f> ``, `` <right> `` | `` move_right `` |
-| `` <C-a> ``, `` <home> `` | `` move_start `` |
-| `` <A-b> ``, `` <C-left> `` | `` move_word_left `` |
+| `` <C-a> ``, `` <home> ``, `` <C-home> ``, `` <Meta-left> `` | `` move_start `` |
+| `` <A-right> `` | `` move_word_end `` |
+| `` <A-b> ``, `` <A-left> ``, `` <C-left> `` | `` move_word_left `` |
 | `` <A-f> ``, `` <C-right> `` | `` move_word_right `` |
+| `` <A-r> `` | `` toggle_search_syntax `` |
 
 ## Completion menu
 

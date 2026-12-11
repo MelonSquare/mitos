@@ -20,7 +20,10 @@ use std::{
 use tui::text::Span;
 use vcs::operations::{FileOperation, GitRepository, StashEntry, StashFile};
 use view::{
-    features::git_operations::{GitAction, GitRequest},
+    features::{
+        change_review::HistoricalReviewRequest,
+        git_operations::{GitAction, GitRequest},
+    },
     Editor,
 };
 
@@ -134,9 +137,9 @@ pub(super) fn confirm_worktree_removal(
     path: PathBuf,
     workspace: PathBuf,
 ) -> Box<dyn Component> {
-    menu(format!("Remove linked worktree {}?\nModified, untracked, ignored, and locked worktrees are kept. Save or close modified buffers first.", path.display()), vec![
+    menu(format!("Remove linked worktree {}?\nKeeps the branch. For unavailable worktrees, removes only the Git registration and keeps any remaining files. Reconnect or lock worktrees on unmounted drives instead. Modified, untracked, ignored, and locked worktrees are kept. Save or close modified buffers first.", path.display()), vec![
         Choice::new("Cancel", Command::Cancel),
-        Choice::new("Remove clean worktree", Command::Confirmed(GitAction::Repository(repository, vcs::operations::RepositoryOperation::RemoveWorktree { path }))),
+        Choice::new("Remove worktree", Command::Confirmed(GitAction::Repository(repository, vcs::operations::RepositoryOperation::RemoveWorktree { path }))),
     ], workspace)
 }
 
@@ -199,7 +202,7 @@ pub(super) fn start(cx: &mut Context, workspace: PathBuf, action: GitAction) {
             return;
         }
     };
-    cx.editor.set_status("Preparing Git action…");
+    let activity = cx.editor.start_activity("Git", None);
     cx.jobs.add(
         Job::with_callback(async move {
             let result = request.prepare().await;
@@ -212,6 +215,7 @@ pub(super) fn start(cx: &mut Context, workspace: PathBuf, action: GitAction) {
                         let completion = task.execute().await;
                         Ok(Callback::editor(move |editor| completion.finish(editor)))
                     })
+                    .with_activity(activity)
                     .wait_before_exiting(),
                 );
                 Ok(view::callbacks::CallbackOutcome::Redraw)
@@ -371,9 +375,6 @@ fn stash_picker(
     workspace: PathBuf,
     entries: Vec<StashEntry>,
 ) -> Picker<StashEntry, StashData> {
-    let inspect_repo = repo.clone();
-    let action_repo = repo.clone();
-    let action_workspace = workspace.clone();
     Picker::new_with_callback_result(
         editor.redraw().clone(),
         [
@@ -397,8 +398,8 @@ fn stash_picker(
             repo,
             theme: Arc::new(editor.theme.clone()),
         },
-        move |_, entry, _| {
-            let repo = inspect_repo.clone();
+        |_, entry, data, _| {
+            let repo = data.repo.clone();
             let entry = entry.clone();
             PickerCallbackResult::CloseWithCallback(Box::new(move |compositor, cx| {
                 compositor.push(Box::new(overlaid(stash_files_picker(
@@ -412,19 +413,22 @@ fn stash_picker(
         editor,
         |data| data.repo.root(),
         |_, _, data, _| Box::pin(async move { data.repo.stashes().await }),
+        view::features::workspace_changes::Policy {
+            vcs: true,
+            ..Default::default()
+        },
     )
     .with_refresh_generation(editor, generation)
     .with_item_key(|entry| entry.id().to_owned())
-    .refresh_on_vcs_changes()
-    .with_item_actions(
+    .with_item_data_actions(
         |maps| &maps.stash_picker,
-        move |_, entry, action| {
+        move |_, entry, data, action| {
             let Some(entry) = entry else {
                 return PickerCallbackResult::KeepOpen;
             };
             let apply =
-                |index| Command::Run(GitAction::Apply(action_repo.clone(), entry.clone(), index));
-            let workspace = action_workspace.clone();
+                |index| Command::Run(GitAction::Apply(data.repo.clone(), entry.clone(), index));
+            let workspace = workspace.clone();
             let command = match action {
                 PickerItemAction::ApplyStash => apply(false),
                 PickerItemAction::ApplyStashWithIndex => apply(true),
@@ -454,12 +458,14 @@ fn stash_files_picker(
     entry: StashEntry,
 ) -> Picker<StashFile, StashFiles> {
     let data = StashFiles {
-        repo: repo.clone(),
-        entry: entry.clone(),
+        repo,
+        entry,
         theme: Arc::new(editor.theme.clone()),
         paths: crate::commands::picker::PathStyleConfig::new(editor),
     };
-    Picker::new(
+    let preview_repo = data.repo.clone();
+    let preview_entry = data.entry.clone();
+    Picker::new_with_callback_result(
         editor.redraw().clone(),
         [
             PickerColumn::new("kind", |file: &StashFile, data: &StashFiles| {
@@ -477,17 +483,31 @@ fn stash_files_picker(
         1,
         [],
         data,
-        move |cx, file, action| {
-            let request = view::features::change_review::HistoricalReviewRequest::stash(
-                cx.editor,
-                repo.clone(),
-                entry.clone(),
-                file.clone(),
-            );
-            cx.editor.open_historical_review(request, action);
+        |cx, file, data, action| {
+            let request = data.review_request(cx.editor, file);
+            if file.is_deleted() {
+                cx.editor.open_historical_review(request, action);
+            } else {
+                cx.editor.open_historical_version(request, action);
+            }
+            PickerCallbackResult::Close
         },
     )
-    .with_title("Stash files · Enter to review")
+    .with_custom_preview(
+        ui::change_review::HistoricalReviewPreview::new(
+            |file: &StashFile| Some(file.clone()),
+            move |editor, file| {
+                Ok(HistoricalReviewRequest::stash(
+                    editor,
+                    preview_repo.clone(),
+                    preview_entry.clone(),
+                    file.clone(),
+                ))
+            },
+        )
+        .with_keymap(|maps| &maps.picker),
+    )
+    .with_title("Stash files · Enter version")
     .with_file_updates(
         editor,
         |data| data.repo.root(),
@@ -498,6 +518,7 @@ fn stash_files_picker(
                     .unwrap_or_else(|| Err(anyhow::anyhow!("Stash browser closed")))
             })
         },
+        Default::default(),
     )
     .refresh_on_open()
 }
@@ -507,6 +528,12 @@ struct StashFiles {
     entry: StashEntry,
     theme: Arc<theme::Theme>,
     paths: crate::commands::picker::PathStyleConfig,
+}
+
+impl StashFiles {
+    fn review_request(&self, editor: &Editor, file: &StashFile) -> HistoricalReviewRequest {
+        HistoricalReviewRequest::stash(editor, self.repo.clone(), self.entry.clone(), file.clone())
+    }
 }
 
 #[cfg(test)]

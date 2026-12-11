@@ -6,6 +6,14 @@ use workspace::{
     ResolvedWorkspace,
 };
 
+/// A schema directive for files opened by a packaged stable release.
+pub fn schema_directive(file: &str) -> Option<String> {
+    let tag = option_env!("MITOS_SCHEMA_RELEASE_TAG").filter(|tag| !tag.is_empty())?;
+    Some(format!(
+        "#:schema https://github.com/mitos-editor/mitos/releases/download/{tag}/{file}.json"
+    ))
+}
+
 /// Paths and the global policy permitting workspace-local configuration.
 /// Construct after loading global trust settings; local contents cannot grant access.
 pub struct ConfigSources {
@@ -102,7 +110,7 @@ mod tests {
             .contains(&local.display().to_string()));
         assert!(report.value.is_err());
         std::fs::remove_file(&global).unwrap();
-        trust.trust(workspace.root());
+        trust.trust(workspace.root()).unwrap();
         let report = ConfigSources::new(&workspace, &trust).languages_from(global);
         assert!(report.skipped.is_none());
         assert!(report.value.is_err()); // The same content is rejected when explicitly trusted.

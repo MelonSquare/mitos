@@ -178,8 +178,15 @@ If you are making a package of Mitos for end users, to provide a good out of
 the box experience, you should set the `MITOS_DEFAULT_RUNTIME` environment
 variable at build time (before invoking `cargo build`) to a directory which
 will store the final runtime files after installation. For example, say you want
-to package the runtime into `/usr/lib/mitos/runtime`. The rough steps a build
-script could follow are:
+to package the runtime into `/usr/lib/mitos/runtime`.
+
+Since Mitos 0.2.0, `cargo build` no longer fetches or compiles grammars. When
+updating an older package recipe, add both explicit grammar commands before
+copying the runtime. A runtime with queries but no compiled grammars cannot
+provide syntax highlighting, even if the query columns in `ms --health` show
+checkmarks.
+
+The rough steps a build script could follow are:
 
 1. `export MITOS_DEFAULT_RUNTIME=/usr/lib/mitos/runtime`
 1. Fetch and compile grammars with the explicit commands above.
@@ -257,13 +264,16 @@ shell completions, desktop entry, and launcher.
 
 ## Using Mitos as a Nix flake input
 
-With flakes enabled, add Mitos to your flake inputs and use its default package:
+With flakes enabled, add Mitos to your flake inputs and use its default package.
+The `stable` branch points to the latest release. To follow unreleased changes,
+use `github:mitos-editor/mitos/main` instead. To pin one release, use its tag,
+such as `github:mitos-editor/mitos/v0.2.1`.
 
 ```nix
 {
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
-    mitos.url = "github:mitos-editor/mitos/main";
+    mitos.url = "github:mitos-editor/mitos/stable";
     mitos.inputs.nixpkgs.follows = "nixpkgs";
   };
 

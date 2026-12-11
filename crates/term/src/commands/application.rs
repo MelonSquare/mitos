@@ -31,16 +31,12 @@ pub(super) mod typed {
     use crate::{
         commands::{
             buffers::typed::buffers_remaining_impl,
-            catalog::{WRITE_NO_CODE_ACTIONS_FLAG, WRITE_NO_FORMAT_FLAG},
-            files::typed::{write_all_impl, write_impl},
+            files::typed::{write_all_impl, write_all_options, write_impl, write_options},
         },
         compositor, job,
     };
     use ::command_line::Args;
-    use view::{
-        editor::Action,
-        save::{WriteAllOptions, WriteOptions},
-    };
+    use view::editor::Action;
 
     #[cold]
     pub(in crate::commands) fn exit<const FORCE: bool>(
@@ -48,15 +44,7 @@ pub(super) mod typed {
         args: Args,
     ) -> anyhow::Result<()> {
         if doc!(cx.editor).is_modified() {
-            write_impl(
-                cx,
-                args.first(),
-                WriteOptions {
-                    force: FORCE,
-                    auto_format: !args.has_flag(WRITE_NO_FORMAT_FLAG.name),
-                    code_actions: !args.has_flag(WRITE_NO_CODE_ACTIONS_FLAG.name),
-                },
-            )?;
+            write_impl(cx, args.first(), write_options(&args, FORCE))?;
         }
         quit::<false>(cx, Args::default())
     }
@@ -80,7 +68,7 @@ pub(super) mod typed {
             if !FORCE && editor.tree.views().count() == 1 {
                 buffers_remaining_impl(editor)?;
             }
-            editor.close(view_id);
+            editor.close_view_or_quit(view_id);
             Ok(())
         })
     }
@@ -90,15 +78,7 @@ pub(super) mod typed {
         cx: &mut compositor::Context,
         args: Args,
     ) -> anyhow::Result<()> {
-        write_impl(
-            cx,
-            args.first(),
-            WriteOptions {
-                force: false,
-                auto_format: !args.has_flag(WRITE_NO_FORMAT_FLAG.name),
-                code_actions: !args.has_flag(WRITE_NO_CODE_ACTIONS_FLAG.name),
-            },
-        )?;
+        write_impl(cx, args.first(), write_options(&args, false))?;
         quit::<false>(cx, Args::default())
     }
 
@@ -107,15 +87,7 @@ pub(super) mod typed {
         cx: &mut compositor::Context,
         args: Args,
     ) -> anyhow::Result<()> {
-        write_impl(
-            cx,
-            args.first(),
-            WriteOptions {
-                force: true,
-                auto_format: !args.has_flag(WRITE_NO_FORMAT_FLAG.name),
-                code_actions: !args.has_flag(WRITE_NO_CODE_ACTIONS_FLAG.name),
-            },
-        )?;
+        write_impl(cx, args.first(), write_options(&args, true))?;
         let view = view!(cx.editor);
         let (view_id, binding) = (view.id, view.binding_revision());
         let doc_id = doc!(cx.editor).id();
@@ -131,7 +103,7 @@ pub(super) mod typed {
                 anyhow::bail!("Buffer changed while saving; write again before quitting");
             }
             if editor.tree.contains(view_id) {
-                editor.close(view_id);
+                editor.close_view_or_quit(view_id);
             }
             Ok(())
         })
@@ -142,15 +114,7 @@ pub(super) mod typed {
         cx: &mut compositor::Context,
         args: Args,
     ) -> anyhow::Result<()> {
-        write_all_impl(
-            cx.editor,
-            WriteAllOptions {
-                force: FORCE,
-                write_scratch: true,
-                auto_format: !args.has_flag(WRITE_NO_FORMAT_FLAG.name),
-                code_actions: !args.has_flag(WRITE_NO_CODE_ACTIONS_FLAG.name),
-            },
-        )?;
+        write_all_impl(cx.editor, write_all_options(&args, FORCE, true))?;
         quit_all::<false>(cx, Args::default())
     }
 
@@ -163,10 +127,7 @@ pub(super) mod typed {
             if !FORCE {
                 buffers_remaining_impl(editor)?;
             }
-            let views: Vec<_> = editor.tree.views().map(|(view, _)| view.id).collect();
-            for view_id in views {
-                editor.close(view_id);
-            }
+            editor.quit();
             Ok(())
         })
     }
@@ -199,15 +160,11 @@ pub(super) mod typed {
         cx: &mut compositor::Context,
         _args: Args,
     ) -> anyhow::Result<()> {
-        let callback = Box::pin(async move {
-            let call: job::Callback = job::Callback::ui(move |compositor, _cx| {
+        cx.jobs
+            .sender()
+            .enqueue(job::Callback::ui(move |compositor, _cx| {
                 compositor.need_full_redraw();
-            });
-
-            Ok(call)
-        });
-
-        cx.jobs.callback(callback);
+            }));
 
         Ok(())
     }

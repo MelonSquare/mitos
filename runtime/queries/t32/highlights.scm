@@ -161,7 +161,9 @@
 ; Parameter declarations
 (parameter_declaration
   command: (identifier) @keyword
-  (identifier)? @constant.builtin
+  (identifier)? @constant.builtin)
+
+(parameter_declaration
   macro: (macro) @variable.parameter)
 
 
@@ -196,7 +198,7 @@
 (macro_definition command: (identifier) @keyword)
 
 (call_expression
-  function: (identifier) @function.builtin)
+  function: (identifier) @function.builtin.call)
 
 
 ; Returns

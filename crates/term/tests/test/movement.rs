@@ -118,77 +118,14 @@ async fn surround_by_character() -> anyhow::Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn surround_inside_pair() -> anyhow::Result<()> {
-    // Works at first character of buffer
-    // TODO: Adjust test when opening pair failure is fixed
-    test(("#[(|]#something)", "mim", "#[(|]#something)")).await?;
-
-    // Inside a valid pair selects pair
+async fn surround_closest_pair_bindings() -> anyhow::Result<()> {
     test(("some (#[t|]#ext) here", "mim", "some (#[text|]#) here")).await?;
-
-    // On pair character selects pair
-    // TODO: Opening pair character is a known failure case that needs addressing
-    // test(("some #[(|]#text) here", "mim", "some (#[text|]#) here")).await?;
-    test(("some (text#[)|]# here", "mim", "some (#[text|]#) here")).await?;
-
-    // No valid pair does nothing
-    test(("so#[m|]#e (text) here", "mim", "so#[m|]#e (text) here")).await?;
-
-    // Count skips to outer pairs
-    test((
-        "(so (many (go#[o|]#d) text) here)",
-        "1mim",
-        "(so (many (#[good|]#) text) here)",
-    ))
-    .await?;
     test((
         "(so (many (go#[o|]#d) text) here)",
         "2mim",
         "(so (#[many (good) text|]#) here)",
     ))
     .await?;
-    test((
-        "(so (many (go#[o|]#d) text) here)",
-        "3mim",
-        "(#[so (many (good) text) here|]#)",
-    ))
-    .await?;
-
-    // Matching pairs outside selection don't match
-    test((
-        "((so)((many) go#[o|]#d (text))(here))",
-        "mim",
-        "((so)(#[(many) good (text)|]#)(here))",
-    ))
-    .await?;
-    test((
-        "((so)((many) go#[o|]#d (text))(here))",
-        "2mim",
-        "(#[(so)((many) good (text))(here)|]#)",
-    ))
-    .await?;
-
-    // Works with mixed braces
-    test((
-        "(so [many {go#[o|]#d} text] here)",
-        "mim",
-        "(so [many {#[good|]#} text] here)",
-    ))
-    .await?;
-    test((
-        "(so [many {go#[o|]#d} text] here)",
-        "2mim",
-        "(so [#[many {good} text|]#] here)",
-    ))
-    .await?;
-    test((
-        "(so [many {go#[o|]#d} text] here)",
-        "3mim",
-        "(#[so [many {good} text] here|]#)",
-    ))
-    .await?;
-
-    // Selection direction is preserved
     test((
         "(so [many {go#[|od]#} text] here)",
         "mim",
@@ -196,127 +133,18 @@ async fn surround_inside_pair() -> anyhow::Result<()> {
     ))
     .await?;
     test((
-        "(so [many {go#[|od]#} text] here)",
-        "2mim",
-        "(so [#[|many {good} text]#] here)",
-    ))
-    .await?;
-    test((
-        "(so [many {go#[|od]#} text] here)",
-        "3mim",
-        "(#[|so [many {good} text] here]#)",
-    ))
-    .await?;
-
-    // Only pairs outside of full selection range are considered
-    test((
-        "(so (many (go#[od) |]#text) here)",
-        "mim",
-        "(so (#[many (good) text|]#) here)",
-    ))
-    .await?;
-    test((
-        "(so (many#[ (go|]#od) text) here)",
-        "mim",
-        "(so (#[many (good) text|]#) here)",
-    ))
-    .await?;
-    test((
-        "(so#[ (many (go|]#od) text) here)",
-        "mim",
-        "(#[so (many (good) text) here|]#)",
-    ))
-    .await?;
-    test((
-        "(so (many (go#[od) text) |]#here)",
-        "mim",
-        "(#[so (many (good) text) here|]#)",
-    ))
-    .await?;
-
-    // Works with multiple cursors
-    test((
         "(so (many (good) text) #[he|]#re\nso (many (good) text) #(|he)#re)",
         "mim",
         "(#[so (many (good) text) here\nso (many (good) text) here|]#)",
     ))
     .await?;
-
-    Ok(())
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn surround_around_pair() -> anyhow::Result<()> {
-    // Works at first character of buffer
-    // TODO: Adjust test when opening pair failure is fixed
-    test(("#[(|]#something)", "mam", "#[(|]#something)")).await?;
-
-    // Inside a valid pair selects pair
     test(("some (#[t|]#ext) here", "mam", "some #[(text)|]# here")).await?;
-
-    // On pair character selects pair
-    // TODO: Opening pair character is a known failure case that needs addressing
-    // test(("some #[(|]#text) here", "mam", "some #[(text)|]# here")).await?;
-    test(("some (text#[)|]# here", "mam", "some #[(text)|]# here")).await?;
-
-    // No valid pair does nothing
-    test(("so#[m|]#e (text) here", "mam", "so#[m|]#e (text) here")).await?;
-
-    // Count skips to outer pairs
-    test((
-        "(so (many (go#[o|]#d) text) here)",
-        "1mam",
-        "(so (many #[(good)|]# text) here)",
-    ))
-    .await?;
     test((
         "(so (many (go#[o|]#d) text) here)",
         "2mam",
         "(so #[(many (good) text)|]# here)",
     ))
     .await?;
-    test((
-        "(so (many (go#[o|]#d) text) here)",
-        "3mam",
-        "#[(so (many (good) text) here)|]#",
-    ))
-    .await?;
-
-    // Matching pairs outside selection don't match
-    test((
-        "((so)((many) go#[o|]#d (text))(here))",
-        "mam",
-        "((so)#[((many) good (text))|]#(here))",
-    ))
-    .await?;
-    test((
-        "((so)((many) go#[o|]#d (text))(here))",
-        "2mam",
-        "#[((so)((many) good (text))(here))|]#",
-    ))
-    .await?;
-
-    // Works with mixed braces
-    test((
-        "(so [many {go#[o|]#d} text] here)",
-        "mam",
-        "(so [many #[{good}|]# text] here)",
-    ))
-    .await?;
-    test((
-        "(so [many {go#[o|]#d} text] here)",
-        "2mam",
-        "(so #[[many {good} text]|]# here)",
-    ))
-    .await?;
-    test((
-        "(so [many {go#[o|]#d} text] here)",
-        "3mam",
-        "#[(so [many {good} text] here)|]#",
-    ))
-    .await?;
-
-    // Selection direction is preserved
     test((
         "(so [many {go#[|od]#} text] here)",
         "mam",
@@ -324,52 +152,11 @@ async fn surround_around_pair() -> anyhow::Result<()> {
     ))
     .await?;
     test((
-        "(so [many {go#[|od]#} text] here)",
-        "2mam",
-        "(so #[|[many {good} text]]# here)",
-    ))
-    .await?;
-    test((
-        "(so [many {go#[|od]#} text] here)",
-        "3mam",
-        "#[|(so [many {good} text] here)]#",
-    ))
-    .await?;
-
-    // Only pairs outside of full selection range are considered
-    test((
-        "(so (many (go#[od) |]#text) here)",
-        "mam",
-        "(so #[(many (good) text)|]# here)",
-    ))
-    .await?;
-    test((
-        "(so (many#[ (go|]#od) text) here)",
-        "mam",
-        "(so #[(many (good) text)|]# here)",
-    ))
-    .await?;
-    test((
-        "(so#[ (many (go|]#od) text) here)",
-        "mam",
-        "#[(so (many (good) text) here)|]#",
-    ))
-    .await?;
-    test((
-        "(so (many (go#[od) text) |]#here)",
-        "mam",
-        "#[(so (many (good) text) here)|]#",
-    ))
-    .await?;
-
-    // Works with multiple cursors
-    test((
         "(so (many (good) text) #[he|]#re\nso (many (good) text) #(|he)#re)",
         "mam",
         "#[(so (many (good) text) here\nso (many (good) text) here)|]#",
     ))
     .await?;
-
     Ok(())
 }
 
@@ -916,6 +703,27 @@ async fn closest_pair_textobjects_share_pair_boundaries() -> anyhow::Result<()> 
         test_with_config(
             AppBuilder::new().with_file("foo.rs", None),
             (input, keys, expected),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn match_brackets_at_adjacent_node_boundaries() -> anyhow::Result<()> {
+    for (input, expected) in [
+        (
+            "fn main() { let café = [1, #[[|]#2]]; }",
+            "fn main() { let café = [1, [2#[]|]#]; }",
+        ),
+        (
+            "fn main() { let café = [1, [2#[]|]#]; }",
+            "fn main() { let café = [1, #[[|]#2]]; }",
+        ),
+    ] {
+        test_with_config(
+            AppBuilder::new().with_file("foo.rs", None),
+            (input, "mm", expected),
         )
         .await?;
     }

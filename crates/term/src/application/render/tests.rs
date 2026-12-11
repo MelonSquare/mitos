@@ -59,8 +59,330 @@ async fn next_frame(app: &mut TestApplication, frames: &FrameProbe) {
 }
 
 fn draw_now(app: &mut TestApplication) {
-    app.update_components();
-    app.draw_frame();
+    let area = app.update_components();
+    app.draw_frame(area);
+}
+
+/// Keep the existing pump since event_loop() requests a startup frame.
+async fn background_frame(app: &mut TestApplication, frames: &FrameProbe) -> anyhow::Result<()> {
+    let count = frames.frames().len();
+    let mut input = app.event_stream();
+    let pump = app.pump(&mut input, false);
+    tokio::pin!(pump);
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            tokio::select! {
+                _ = &mut pump => panic!("editor closed before background frame"),
+                _ = frames.ready.notified() => if frames.frames().len() > count { break; },
+            }
+        }
+    })
+    .await?;
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn key_help_waits_for_the_pending_prefix() -> anyhow::Result<()> {
+    async fn press(app: &mut TestApplication, key: ui_core::input::KeyEvent) {
+        use super::super::TerminalEvent;
+        app.handle_terminal_events(Ok(TerminalEvent::Key(tui::backend::native::adapt(key))))
+            .await;
+        draw_now(app);
+    }
+
+    fn shows_help(app: &TestApplication, title: &str) -> bool {
+        let buffer = app.terminal_backend().buffer();
+        buffer
+            .content
+            .chunks(usize::from(buffer.area.width))
+            .any(|row| {
+                row.iter()
+                    .map(|cell| cell.symbol())
+                    .collect::<String>()
+                    .contains(title)
+            })
+    }
+
+    let (mut app, _) = application(Args::default())?;
+    let source = "[editor]\nauto-info-delay = 100".to_owned();
+    let mut config = (*app.editor.config()).clone();
+    config.auto_info_delay = Config::load(Ok(&source), Ok(String::new()))
+        .unwrap()
+        .editor
+        .auto_info_delay;
+    let delay = Duration::from_millis(100);
+    assert_eq!(config.auto_info_delay, delay);
+    app.apply_config_update(crate::config::ConfigEvent::UpdateEditor(Box::new(config)));
+
+    let frames = FrameProbe::default();
+    app.compositor.push(Box::new(frames.clone()));
+    let space = crate::key!(' ');
+    let start = tokio::time::Instant::now();
+    press(&mut app, space).await;
+    assert!(!shows_help(&app, "Space"));
+    assert_eq!(app.render_state.animation_deadline, Some(start + delay));
+
+    tokio::time::advance(Duration::from_millis(50)).await;
+    let nested = tokio::time::Instant::now();
+    press(&mut app, crate::key!('g')).await;
+    assert!(!shows_help(&app, "Version control"));
+    assert_eq!(app.render_state.animation_deadline, Some(nested + delay));
+    while tokio::time::Instant::now() < nested + delay {
+        background_frame(&mut app, &frames).await?;
+    }
+    assert!(shows_help(&app, "Version control"));
+    assert!(app.render_state.animation_deadline.is_none());
+
+    press(&mut app, crate::key!(Esc)).await;
+    assert!(!shows_help(&app, "Version control"));
+    press(&mut app, space).await;
+    press(&mut app, crate::key!(Esc)).await;
+    tokio::time::advance(delay).await;
+    draw_now(&mut app);
+    assert!(!shows_help(&app, "Space"));
+    assert!(app.render_state.animation_deadline.is_none());
+
+    press(&mut app, crate::ctrl!('w')).await;
+    assert!(!shows_help(&app, "Window"));
+    press(&mut app, crate::key!('v')).await;
+    assert_eq!(app.editor.tree.views().count(), 2);
+    assert!(!shows_help(&app, "Window"));
+    assert!(app.render_state.animation_deadline.is_none());
+    assert!(app.close().await.is_empty());
+    Ok(())
+}
+
+#[tokio::test(start_paused = true)]
+async fn picker_spinner_animates_without_input_and_stops_on_completion() -> anyhow::Result<()> {
+    use crate::ui::{Picker, PickerColumn};
+
+    let (mut app, _) = application(Args::default())?;
+    let frames = FrameProbe::default();
+    let picker = Picker::new(
+        app.editor.redraw().clone(),
+        [PickerColumn::new("item", |item: &String, _: &()| {
+            item.as_str().into()
+        })],
+        0,
+        [],
+        (),
+        |_, _, _| {},
+    );
+    let producer = picker.injector();
+    app.compositor.push(Box::new(picker));
+    app.compositor.push(Box::new(frames.clone()));
+
+    let count = |app: &TestApplication| {
+        let screen = app.terminal_backend().buffer();
+        (screen.area.width - 5..screen.area.width - 2)
+            .map(|x| screen[(x, 1)].symbol())
+            .collect::<String>()
+    };
+    draw_now(&mut app);
+    let first = count(&app);
+    assert_eq!(first, "0/⣾");
+    let deadline = app.render_state.animation_deadline.unwrap();
+    while tokio::time::Instant::now() < deadline {
+        background_frame(&mut app, &frames).await?;
+    }
+    let next = count(&app);
+    assert!(next.starts_with("0/"));
+    assert_ne!(next, first);
+
+    producer.complete();
+    drop(producer);
+    draw_now(&mut app);
+    assert_eq!(count(&app), "0/0");
+    assert!(app.render_state.animation_deadline.is_none());
+    assert!(app.close().await.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn terminal_shrink_between_preparation_and_drawing_keeps_file_picker_open(
+) -> anyhow::Result<()> {
+    let (mut app, _) = application(Args::default())?;
+    let dir = tempfile::tempdir()?;
+    let picker = crate::ui::file_picker(&app.editor, dir.path().to_path_buf());
+    app.compositor
+        .push(Box::new(crate::ui::overlay::overlaid(picker)));
+    draw_now(&mut app);
+
+    let area = app.update_components();
+    app.terminal.backend_mut().resize(60, 20);
+    app.draw_frame(area);
+
+    assert_eq!(
+        app.terminal_backend().buffer().area,
+        Rect::new(0, 0, 60, 20)
+    );
+    assert!(app.terminal_backend().cursor_visible());
+    assert!(app.close().await.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn user_activity_wakes_the_pump_without_input_and_stops_when_finished() -> anyhow::Result<()>
+{
+    let (mut app, _) = application(Args::default())?;
+    app.drain_ready_callbacks();
+    let frames = FrameProbe::default();
+    app.compositor.push(Box::new(frames.clone()));
+    draw_now(&mut app);
+    tokio::time::pause();
+    let document = view::current_ref!(app.editor).1.id();
+    let activity = app.editor.start_activity("Formatting", Some(document));
+    let start = tokio::time::Instant::now();
+    draw_now(&mut app);
+    assert_eq!(
+        app.render_state.animation_deadline,
+        Some(start + crate::ui::ACTIVITY_DELAY)
+    );
+    let mut last_frame = start;
+    // Other ready editor events may draw before the activity's delayed frame.
+    while tokio::time::Instant::now() < start + crate::ui::ACTIVITY_DELAY {
+        background_frame(&mut app, &frames).await?;
+        last_frame = tokio::time::Instant::now();
+    }
+    let text: String = app
+        .terminal_backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(text.contains("Formatting"), "{text:?}");
+    background_frame(&mut app, &frames).await?;
+    assert!(tokio::time::Instant::now() > last_frame);
+    assert!(app.render_state.animation_deadline.is_some());
+    drop(activity);
+    background_frame(&mut app, &frames).await?;
+    assert!(app.render_state.animation_deadline.is_none());
+    let text: String = app
+        .terminal_backend()
+        .buffer()
+        .content
+        .iter()
+        .map(|cell| cell.symbol())
+        .collect();
+    assert!(!text.contains("Formatting"), "{text:?}");
+    assert!(app.close().await.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn user_activity_deadline_is_not_postponed_by_background_callbacks() -> anyhow::Result<()> {
+    let (mut app, _) = application(Args::default())?;
+    let _activity = app.editor.start_activity("Formatting", None);
+    tokio::time::pause();
+    tokio::time::advance(crate::ui::ACTIVITY_DELAY).await;
+    draw_now(&mut app);
+    let deadline = app
+        .render_state
+        .animation_deadline
+        .expect("animation deadline");
+    tokio::time::advance(Duration::from_millis(40)).await;
+    app.apply_callback(Ok(Some(crate::job::Callback::editor(|_| {
+        view::callbacks::CallbackOutcome::None
+    }))));
+    assert_eq!(app.render_state.animation_deadline, Some(deadline));
+    Ok(())
+}
+
+#[tokio::test]
+async fn user_activity_deadlines_follow_visible_statuslines_and_configuration() -> anyhow::Result<()>
+{
+    let (mut app, _) = application(Args::default())?;
+    let document = view::current_ref!(app.editor).1.id();
+    let activity = app.editor.start_activity("Formatting", Some(document));
+    app.editor.new_file(view::editor::Action::VerticalSplit);
+    draw_now(&mut app);
+    assert!(app.render_state.animation_deadline.is_some());
+    let mut config = (*app.editor.config()).clone();
+    config.statusline.global = true;
+    app.apply_config_update(crate::config::ConfigEvent::UpdateEditor(Box::new(config)));
+    draw_now(&mut app);
+    assert!(app.render_state.animation_deadline.is_none());
+    drop(activity);
+    let workspace = app.editor.start_activity("Git", None);
+    draw_now(&mut app);
+    assert!(app.render_state.animation_deadline.is_some());
+    let mut config = (*app.editor.config()).clone();
+    config
+        .statusline
+        .left
+        .retain(|element| *element != editor_config::StatusLineElement::Activity);
+    app.apply_config_update(crate::config::ConfigEvent::UpdateEditor(Box::new(config)));
+    draw_now(&mut app);
+    assert!(app.render_state.animation_deadline.is_none());
+    drop(workspace);
+    assert!(app.close().await.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn user_activity_lives_through_job_delivery_and_clears_on_error_or_drop() -> anyhow::Result<()>
+{
+    use crate::job::{Callback, Job};
+    let (mut app, _) = application(Args::default())?;
+    let activity = app.editor.start_activity("Formatting", None);
+    let callback = Job::with_callback(async {
+        Ok(Callback::editor(|editor| {
+            assert_eq!(editor.activities().count(), 1);
+        }))
+    })
+    .with_activity(activity)
+    .future
+    .await;
+    assert_eq!(app.editor.activities().count(), 1);
+    app.apply_callback(callback);
+    assert_eq!(app.editor.activities().count(), 0);
+
+    let activity = app.editor.start_activity("Failing", None);
+    let result = Job::with_callback(async { anyhow::bail!("test failure") })
+        .with_activity(activity)
+        .future
+        .await;
+    assert!(result.is_err());
+    assert_eq!(app.editor.activities().count(), 0);
+
+    let activity = app.editor.start_activity("Canceled", None);
+    let job = Job::new(std::future::pending()).with_activity(activity);
+    assert_eq!(app.editor.activities().count(), 1);
+    drop(job);
+    assert_eq!(app.editor.activities().count(), 0);
+    assert!(app.close().await.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
+async fn control_c_discards_an_activity_result_already_queued() -> anyhow::Result<()> {
+    use crate::job::{Callback, Job};
+    let (mut app, _) = application(Args::default())?;
+    let document = doc!(app.editor).id();
+    let activity = app
+        .editor
+        .start_cancellable_activity("Formatting", Some(document));
+    let callback = Job::with_callback(async {
+        Ok(Callback::editor::<()>(|_| {
+            panic!("cancelled result was applied")
+        }))
+    })
+    .with_activity(activity)
+    .future
+    .await;
+
+    app.handle_terminal_events(Ok(super::super::TerminalEvent::Key(
+        tui::backend::native::adapt(crate::ctrl!('c')),
+    )))
+    .await;
+    assert_eq!(app.editor.activities().count(), 0);
+    app.apply_callback(callback);
+    assert_eq!(
+        app.editor.get_status().unwrap().0.as_ref(),
+        "Formatting cancelled"
+    );
+    Ok(())
 }
 
 fn application(
@@ -126,6 +448,10 @@ async fn pending_application(path: &Path) -> anyhow::Result<(TestApplication, Ed
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(
+    not(feature = "runtime-grammars"),
+    ignore = "requires compiled runtime grammars; enable the runtime-grammars feature"
+)]
 async fn ready_syntax_is_published_before_first_frame() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let (mut app, callback) = pending_application(&dir.path().join("startup.json")).await?;
@@ -143,6 +469,10 @@ async fn ready_syntax_is_published_before_first_frame() -> anyhow::Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[cfg_attr(
+    not(feature = "runtime-grammars"),
+    ignore = "requires compiled runtime grammars; enable the runtime-grammars feature"
+)]
 async fn opening_a_file_publishes_ready_syntax_before_input_frame() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("opened.json");
@@ -172,6 +502,10 @@ async fn opening_a_file_publishes_ready_syntax_before_input_frame() -> anyhow::R
 }
 
 #[tokio::test]
+#[cfg_attr(
+    not(feature = "runtime-grammars"),
+    ignore = "requires compiled runtime grammars; enable the runtime-grammars feature"
+)]
 async fn syntax_finishing_during_grace_is_in_the_first_frame() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let (mut app, callback) = pending_application(&dir.path().join("startup.json")).await?;
@@ -582,6 +916,25 @@ async fn work_callbacks_keep_fifo_order_and_legacy_callbacks_still_redraw() -> a
 }
 
 #[tokio::test]
+async fn frame_callbacks_draw_immediately_and_redraws_wait() -> anyhow::Result<()> {
+    let (mut app, _) = application(Args::default())?;
+    app.drain_ready_callbacks();
+    draw_now(&mut app);
+    let sender = app.jobs.editor_callback_sender();
+    sender.send_blocking(|_| view::callbacks::CallbackOutcome::Frame);
+    app.drain_ready_callbacks();
+    let now = tokio::time::Instant::now();
+    assert!(app.render_state.requested.is_some_and(|due| due <= now));
+    draw_now(&mut app);
+    sender.send_blocking(|_| ());
+    app.drain_ready_callbacks();
+    let now = tokio::time::Instant::now();
+    assert!(app.render_state.requested.is_some_and(|due| due > now));
+    assert!(app.close().await.is_empty());
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_new_request_after_a_direct_frame_still_draws() -> anyhow::Result<()> {
     let (mut app, _) = application(Args::default())?;
     for _ in 0..16 {
@@ -689,10 +1042,10 @@ async fn a_completion_between_preparation_and_drawing_keeps_its_redraw() -> anyh
     }
     app.editor.reset_idle_timer();
     tokio::time::pause();
-    app.update_components();
+    let area = app.update_components();
     // A preview worker can publish after update sampled its result receiver.
     app.editor.redraw().request();
-    app.draw_frame();
+    app.draw_frame(area);
     let event = app
         .editor
         .wait_event()
@@ -706,6 +1059,10 @@ async fn a_completion_between_preparation_and_drawing_keeps_its_redraw() -> anyh
 }
 
 #[tokio::test]
+#[cfg_attr(
+    not(feature = "runtime-grammars"),
+    ignore = "requires compiled runtime grammars; enable the runtime-grammars feature"
+)]
 async fn syntax_grace_includes_newly_visible_unfocused_splits() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
     let (mut app, callback) = pending_application(&dir.path().join("unfocused.json")).await?;

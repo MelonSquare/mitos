@@ -84,7 +84,9 @@ pub struct Jobs {
     pub(crate) image_cache: crate::ui::image::ImageCache,
     sender: JobSender,
     editor_callbacks: EditorCallbackSender,
+    pub(crate) file_read_slots: std::sync::Arc<tokio::sync::Semaphore>,
     pub(crate) command_expansion: event::TaskController,
+    pub(crate) smooth_scroll: crate::smooth_scroll::SmoothScroll,
     /// jobs that need to complete before we exit.
     pub wait_futures: FuturesUnordered<JobFuture>,
     pub callbacks: Receiver<Callback>,
@@ -113,6 +115,39 @@ impl Job {
         self.wait = true;
         self
     }
+
+    /// Retain user activity until its completion is applied or discarded.
+    pub fn with_activity(mut self, activity: view::activity::ActivityGuard) -> Self {
+        let future = self.future;
+        let wait = self.wait;
+        self.future = async move {
+            let Some(result) = activity.run(future).await else {
+                return Ok(None);
+            };
+            let result = match result {
+                Ok(None) => return Ok(None),
+                Err(error) if activity.cancel_handle().is_none() => return Err(error),
+                result => result,
+            };
+            Ok(Some(Callback::Ui(Box::new(move |compositor, cx| {
+                if activity.is_canceled() {
+                    return Ok(CallbackOutcome::None);
+                }
+                match result {
+                    Ok(Some(Callback::Editor(callback))) => Ok(callback(cx.editor)),
+                    Ok(Some(Callback::Ui(callback))) => callback(compositor, cx),
+                    Ok(None) => Ok(CallbackOutcome::None),
+                    Err(error) if !wait => {
+                        cx.editor.set_error(|| error.to_string());
+                        Ok(CallbackOutcome::Redraw)
+                    }
+                    Err(error) => Err(error),
+                }
+            }))))
+        }
+        .boxed();
+        self
+    }
 }
 
 impl Jobs {
@@ -137,7 +172,9 @@ impl Jobs {
             image_cache: Default::default(),
             sender,
             editor_callbacks,
+            file_read_slots: std::sync::Arc::new(tokio::sync::Semaphore::new(2)),
             command_expansion: event::TaskController::new(),
+            smooth_scroll: Default::default(),
             wait_futures: FuturesUnordered::new(),
             callbacks: rx,
             interactive_executor: interactive_executor(interactive_sender),

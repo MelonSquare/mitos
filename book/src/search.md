@@ -5,6 +5,23 @@
 Press `/`, type a regular expression, and press `Enter`. Use `n` and `N` to
 select the next and previous matches. `?` starts a backward search.
 
+Each new search starts in regex mode. Press `Alt-r` in the search prompt to toggle
+literal matching: `foo.bar` then matches a dot rather than any character. The
+prompt shows `[regex]` or `[literal]`; toggling leaves the input unchanged. Literal
+mode also accepts unmatched brackets and other regex punctuation as ordinary text.
+
+History navigation (`Up`/`Down` or `Ctrl-p`/`Ctrl-n`) restores both the entered text
+and its syntax. Returning from history restores the draft's text and syntax.
+`Enter` in an empty prompt repeats the previous search with its original syntax;
+`Right` inserts that search for editing. `Tab` completes history entries in the
+current syntax. `n` and `N` preserve literal matching after the prompt closes.
+The search register exposes an escaped regex pattern for literal searches, so
+existing register-based commands continue to work.
+
+The toggle action can be remapped as `toggle_search_syntax` under `[keys.prompt]`.
+It applies to buffer search prompts; selection regex prompts and project search
+keep their existing syntax.
+
 To search for selected text, press `*`, then `n`. Mitos treats the text
 literally and adds word boundaries where appropriate. Use `Alt-*` to search
 without adding word boundaries.
@@ -12,6 +29,42 @@ without adding word boundaries.
 Search ignores case unless the pattern contains an uppercase letter. It wraps
 at the end of a file by default. Change either behavior in
 [`editor.search`](./configuration.md#editorsearch).
+
+Buffer search matches use the theme's `ui.cursor.match` style. The active
+match keeps its selection style. By default, other matches are highlighted only
+while typing in the search prompt. Empty or invalid input clears the preview.
+Confirming an empty prompt repeats the previous search.
+
+Set `editor.search.highlight` to `"persistent"` to keep highlights after
+confirming a search, or `"off"` to show only the selected match. Persistent
+highlights clear when the document changes. Run `:clear-search-highlights` to
+dismiss them in the focused split. You can still use `n` and `N` to find matches,
+and the next search shows highlights again. Canceling the search prompt
+restores the previous highlights.
+
+Highlighting covers complete visible source lines, including horizontally
+scrolled text. Multiline matches crossing the viewport boundary or a fold may
+be omitted. Workspace search and replacement previews also highlight visible
+matches, while keeping the selected result's line highlighted.
+
+## Browse matches in the current buffer
+
+To open the buffer search picker, add a binding in `config.toml`:
+
+```toml
+[keys.normal.space]
+L = "search_picker_in_current_buffer"
+
+[keys.select.space]
+L = "search_picker_in_current_buffer"
+```
+
+Press `Space L` and enter a regular expression. Each match has its own row with
+a line and column number. Press `Enter` to select the match. The picker searches
+the current buffer, including unsaved edits and scratch buffers.
+
+Press `Alt-c` to toggle case sensitivity, or `Ctrl-q` to copy the results to the
+[quicklist](./quicklist.md). `Space '` reopens the picker for the same buffer.
 
 ## Replace several matches
 
