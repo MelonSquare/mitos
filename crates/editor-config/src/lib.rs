@@ -946,6 +946,7 @@ impl Default for StatusLineConfig {
                 E::FileType,
                 E::Position,
                 E::FileEncoding,
+                E::InputMethodName,
             ],
             separator: String::from("│"),
             mode: ModeConfig::default(),
@@ -1059,6 +1060,9 @@ pub enum StatusLineElement {
 
     /// Selected debugging session, its state, and the total session count
     DebugSession,
+
+    /// Current input method name returned from fcitx5
+    InputMethodName,
 }
 
 /// Cursor shapes for each editor mode.
