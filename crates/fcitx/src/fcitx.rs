@@ -61,9 +61,9 @@ pub fn fcitx_restore_external() {
     restore_state(&EXTERNAL_STATE);
 }
 
-// pub fn get_current_input_method() -> String {
-//     todo!();
-// }
+pub fn fcitx_get_name() -> String {
+    get_current_input_method_name()
+}
 
 fn save_state(state_store: &'static OnceLock<Mutex<SavedState>>) {
     block_on(async {
@@ -106,6 +106,14 @@ fn restore_state(state_store: &'static OnceLock<Mutex<SavedState>>) {
             let _ = proxy.activate().await;
         }
     });
+}
+
+fn get_current_input_method_name() -> String {
+    block_on(async {
+        let proxy = connect().await?;
+        proxy.current_input_method().await.ok()
+    })
+    .unwrap_or_else(|| "keyboard-us".to_string())
 }
 
 async fn connect() -> Option<ControllerProxy<'static>> {
