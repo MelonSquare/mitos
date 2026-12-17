@@ -67,6 +67,8 @@
               ]
               ++ (lib.optional (stdenv.hostPlatform.isx86_64 && stdenv.hostPlatform.isLinux) cargo-tarpaulin)
               ++ (lib.optional stdenv.hostPlatform.isLinux lldb);
+            buildInputs = [ pkgs.aws-lc ];
+            LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [ pkgs.aws-lc ];
             shellHook = ''
               export RUST_BACKTRACE="1"
               export RUSTFLAGS="''${RUSTFLAGS:-""} ${commonRustFlagsEnv} ${platformRustFlagsEnv}"
