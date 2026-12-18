@@ -2,9 +2,7 @@ use std::cmp::min;
 use stdx::rope::RopeExt as _;
 use text_layout::DisplayPosition;
 
-use editor_config::{
-    IndentGuidesConfig, RainbowIndentOptions, WhitespaceConfig, WhitespaceRenderValue,
-};
+use editor_config::{IndentGuidesConfig, WhitespaceConfig, WhitespaceRenderValue};
 use editor_core::graphemes::{render_grapheme, Grapheme};
 use editor_core::highlight::OverlayHighlights;
 use editor_core::line_ending::line_without_line_ending;
@@ -16,7 +14,7 @@ use text_layout::doc_formatter::{
 };
 use text_layout::text_annotations::TextAnnotations;
 use text_layout::visual_offset_from_block;
-use theme::{Modifier, Style, Theme};
+use theme::{Style, Theme};
 use ui_core::graphics::Rect;
 
 use crate::DecorationManager;
@@ -287,7 +285,7 @@ pub struct TextRenderer<'a> {
     classify_trailing: bool,
     indent_guide_char: String,
     indent_guide_style: Style,
-    indent_guide_rainbow: RainbowIndentOptions,
+    indent_guide_rainbow: bool,
     theme: &'a Theme,
     whitespace: WhitespacePalette,
     virtual_tab: String,
@@ -346,7 +344,7 @@ impl<'a> TextRenderer<'a> {
         TextRenderer {
             surface,
             indent_guide_char: settings.indent_guides.character.into(),
-            indent_guide_rainbow: settings.indent_guides.rainbow_option.clone(),
+            indent_guide_rainbow: settings.indent_guides.rainbow.clone(),
             theme,
             whitespace: regular,
             virtual_tab: " ".repeat(tab_width),
@@ -599,25 +597,33 @@ impl<'a> TextRenderer<'a> {
                 as u16;
             let y = self.viewport.y + row;
             debug_assert!(self.surface.area.contains((x, y).into()));
-            match self.indent_guide_rainbow {
-                RainbowIndentOptions::None => {
-                    self.surface
-                        .set_string(x, y, &self.indent_guide_char, self.indent_guide_style);
-                }
-                RainbowIndentOptions::Dim => {
-                    let new_style = self
-                        .indent_guide_style
-                        .patch(self.theme.get_rainbow(i))
-                        .add_modifier(Modifier::DIM);
-                    self.surface
-                        .set_string(x, y, &self.indent_guide_char, new_style);
-                }
-                RainbowIndentOptions::Normal => {
-                    let new_style = self.indent_guide_style.patch(self.theme.get_rainbow(i));
-                    self.surface
-                        .set_string(x, y, &self.indent_guide_char, new_style);
-                }
+            let indent_guide_style = if self.indent_guide_rainbow {
+                self.indent_guide_style
+                    .patch(self.theme.get_rainbow_indent(i))
+            } else {
+                self.indent_guide_style
             };
+            self.surface
+                .set_string(x, y, &self.indent_guide_char, indent_guide_style);
+            // match self.indent_guide_rainbow {
+            //     RainbowIndentOptions::None => {
+            //         self.surface
+            //             .set_string(x, y, &self.indent_guide_char, self.indent_guide_style);
+            //     }
+            //     RainbowIndentOptions::Dim => {
+            //         let new_style = self
+            //             .indent_guide_style
+            //             .patch(self.theme.get_rainbow(i))
+            //             .add_modifier(Modifier::DIM);
+            //         self.surface
+            //             .set_string(x, y, &self.indent_guide_char, new_style);
+            //     }
+            //     RainbowIndentOptions::Normal => {
+            //         let new_style = self.indent_guide_style.patch(self.theme.get_rainbow(i));
+            //         self.surface
+            //             .set_string(x, y, &self.indent_guide_char, new_style);
+            //     }
+            // };
         }
     }
 

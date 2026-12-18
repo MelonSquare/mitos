@@ -165,6 +165,7 @@ pub struct Theme {
     /// is called many times per frame, so we optimize lookups.
     scope_index: HashMap<String, Highlight>,
     rainbow_length: usize,
+    rainbow_indent_length: usize,
     syntax_cache: Arc<RwLock<HashMap<String, Option<Style>>>>,
 }
 
@@ -379,8 +380,24 @@ impl Theme {
         self.rainbow_length
     }
 
+    pub fn rainbow_indent_length(&self) -> usize {
+        if (self.rainbow_indent_length) < 1 {
+            self.rainbow_length
+        } else {
+            self.rainbow_indent_length
+        }
+    }
+
     pub fn get_rainbow(&self, index: usize) -> Style {
         self.highlights[index % self.rainbow_length]
+    }
+
+    pub fn get_rainbow_indent(&self, index: usize) -> Style {
+        if (self.rainbow_indent_length) < 1 {
+            self.highlights[index % self.rainbow_length]
+        } else {
+            self.highlights[(index % self.rainbow_indent_length) + self.rainbow_length]
+        }
     }
 
     fn from_toml(value: Value, inherited_background: Option<Value>) -> (Self, Vec<String>) {
@@ -400,6 +417,7 @@ impl Theme {
         let mut scopes = Vec::new();
         let mut highlights = Vec::new();
         let mut rainbow_length = 0;
+        let mut rainbow_indent_length = 0;
 
         let mut warnings = Vec::new();
 
@@ -424,6 +442,7 @@ impl Theme {
             .and_then(|value| match palette.parse_style_array(value) {
                 Ok(styles) => Some(styles),
                 Err(err) => {
+                    warn!("line 446 broken! rainbow.indent was not properly parsed!");
                     warnings.push(err);
                     None
                 }
@@ -437,6 +456,26 @@ impl Theme {
             scopes.push(name);
             highlights.push(style);
             rainbow_length += 1;
+        }
+
+        for (i, style) in values
+            .remove("rainbow.indent")
+            .and_then(|value| match palette.parse_style_array(value) {
+                Ok(styles) => Some(styles),
+                Err(err) => {
+                    warnings.push(err);
+                    None
+                }
+            })
+            .unwrap_or_else(|| vec![])
+            .into_iter()
+            .enumerate()
+        {
+            let name = format!("rainbow.indent.{i}");
+            styles.insert(name.clone(), style);
+            scopes.push(name);
+            highlights.push(style);
+            rainbow_indent_length += 1;
         }
 
         for (name, style_value) in values {
@@ -503,6 +542,7 @@ impl Theme {
             highlights,
             scope_index,
             rainbow_length,
+            rainbow_indent_length,
             ..Default::default()
         };
         (theme, warnings)
