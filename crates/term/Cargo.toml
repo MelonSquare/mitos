@@ -97,6 +97,7 @@ snippets.workspace = true
 dap.workspace = true
 vcs.workspace = true
 loader.workspace = true
+fcitx.workspace = true
 
 anyhow.workspace = true
 base64.workspace = true

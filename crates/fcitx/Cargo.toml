@@ -1,0 +1,14 @@
+[package]
+name = "fcitx"
+description = "Automatic input method changing of fcitx via D-Bus in Mitos"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+categories.workspace = true
+repository.workspace = true
+homepage.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+zbus.workspace = true
