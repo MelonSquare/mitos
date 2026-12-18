@@ -52,6 +52,7 @@ spelling.workspace = true
 dap.workspace = true
 debugger.workspace = true
 vcs.workspace = true
+fcitx.workspace = true
 
 indexmap.workspace = true
 foldhash.workspace = true

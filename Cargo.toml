@@ -39,6 +39,7 @@ members = [
   "crates/spelling",
   "crates/strcase",
   "crates/stdx",
+  "crates/fcitx",
   "xtask",
 ]
 
@@ -105,6 +106,7 @@ theme = { path = "crates/theme" }
 language = { path = "crates/language" }
 language-config = { path = "crates/language-config" }
 editor-config = { path = "crates/editor-config" }
+fcitx = { path = "crates/fcitx" }
 
 # Runtime and diagnostics
 anyhow = "1"
@@ -183,18 +185,19 @@ termini = "1"
 
 # System integration
 # Use our fork until the watcher fix for Mitos #102 is available upstream.
-filesentry = { git = "https://github.com/mitos-editor/filesentry", rev = "40214ee240c7669035032ce2e86829e01b96cb20" }
 dunce = "1.0"
 etcetera = "0.11"
+filesentry = { git = "https://github.com/mitos-editor/filesentry", rev = "40214ee240c7669035032ce2e86829e01b96cb20" }
 libc = "0.2.186"
 open = "5.3.5"
 rustix = "1.1"
 signal-hook = "0.4"
 signal-hook-tokio = "0.4"
-uuid = { version = "1.18.1", features = ["v4"] }
 tempfile = "3.27.0"
+uuid = { version = "1.18.1", features = ["v4"] }
 which = "8.0"
 windows-sys = "0.101"
+zbus = "6.6"
 
 # Version control
 gix = { version = "0.91.0", default-features = false }
