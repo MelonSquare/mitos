@@ -279,7 +279,18 @@ fn render_element(context: &mut RenderContext<'_>, element_id: StatusLineElement
         StatusLineElementID::CurrentWorkingDirectory => render_cwd(context),
         StatusLineElementID::CodeActionHint => render_code_action_hint(context),
         StatusLineElementID::DebugSession => render_debug_session(context),
+        StatusLineElementID::InputMethodName => render_input_method_name(context),
     }
+}
+
+fn render_input_method_name(context: &mut RenderContext<'_>) {
+    // let name = fcitx::fcitx::fcitx_get_name();
+    let name = match fcitx::fcitx::fcitx_get_name().as_ref() {
+        "keyboard-us" => " EN ",
+        "hangul" => " KR ",
+        _ => " ERR ",
+    };
+    context.push_span(Span::raw(name));
 }
 
 fn render_debug_session(context: &mut RenderContext<'_>) {

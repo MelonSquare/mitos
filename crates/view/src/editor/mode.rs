@@ -6,6 +6,7 @@ use crate::editing::{
     EditError,
 };
 use editor_core::{graphemes, Range, Transaction};
+use fcitx::fcitx::*;
 use stdx::rope::RopeExt as _;
 
 use crate::{document::Mode, events::ModeDidChange, features, Document, Editor, View};
@@ -42,6 +43,7 @@ impl Editor {
             .is_some_and(|view| self.documents.contains_key(&view.doc));
         if old == Mode::Insert && has_document {
             self.finish_insert_mode();
+            fcitx_save_and_close();
         }
         if mode == Mode::Select && has_document {
             self.prepare_select_mode();
@@ -52,6 +54,7 @@ impl Editor {
         }
         if mode == Mode::Insert && has_document {
             features::completion::trigger_auto_completion(self, false);
+            fcitx_restore();
         }
         if old == Mode::Insert {
             self.handlers.auto_save.left_insert_mode();
